@@ -1,614 +1,559 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sunblock 0.5a ☀️</title>
-  <meta name="description" content="Subscribe to a weather forecast calendar for your location.">
-  <meta property="og:title" content="Sunblock ☀️">
-  <meta property="og:description" content="Subscribe to a weather forecast calendar for your location.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Sunblock 0.6a — Weather Calendar</title>
+  <meta name="description" content="Daily high, low, UV, wind, sunset, and precipitation forecasts inside Apple Calendar, Google Calendar, and Outlook without marking you busy.">
+  <meta property="og:title" content="Sunblock — Weather Calendar">
+  <meta property="og:description" content="Daily high, low, UV, wind, sunset, and rain forecasts directly in Apple Calendar, Google Calendar, and Outlook.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sunblock.app">
   <meta name="twitter:card" content="summary">
+  <link rel="preconnect" href="https://api.open-meteo.com" crossorigin>
+  <link rel="stylesheet" href="./sunblock.css">
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-914SDJ7S2Z"></script>
   <script>window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag('js', new Date()); gtag('config', 'G-914SDJ7S2Z');</script>
-  <style type="text/css">
-    body {
-      font-family: Helvetica, Geneva, sans-serif;
-      margin: 0;
-      padding: 0;
-      background: #fafafa;
-      color: #202124;
-    }
-
-    a {
-      color: black;
-    }
-
-    .centered {
-      width: 92%;
-      max-width: 680px;
-      margin: 2.5rem auto 5rem auto;
-      text-align: center;
-      font-size: 16px;
-    }
-
-    .centered h1 {
-      font-size: calc(1.8vw + 1.8vh + 14px);
-      margin: 0.5rem 0;
-    }
-
-    #city {
-      font-family: inherit;
-      font-size: inherit;
-      font-weight: inherit;
-      color: inherit;
-      outline: none;
-      cursor: text;
-      border-bottom: 1px dashed rgba(0, 0, 0, 0.4);
-      padding: 0 2px;
-    }
-
-    #city:focus {
-      background-color: rgba(0, 0, 0, 0.05);
-      border-bottom-style: solid;
-    }
-
-    .subscribe-buttons {
-      margin-top: 1em;
-      display: flex;
-      gap: 0.5em;
-      flex-wrap: wrap;
-      justify-content: center;
-    }
-
-    .subscribe-buttons a {
-      display: inline-block;
-      padding: 0.5em 1em;
-      border-radius: 6px;
-      text-decoration: none;
-      font-size: inherit;
-      cursor: pointer;
-    }
-
-    .btn-apple {
-      background: #333;
-      color: #fff !important;
-    }
-
-    .btn-google {
-      background: #4285f4;
-      color: #fff !important;
-    }
-
-    .btn-apple:hover {
-      background: #555;
-    }
-
-    .btn-google:hover {
-      background: #3367d6;
-    }
-
-    .locate-btn {
-      background: none;
-      border: none;
-      cursor: pointer;
-      font-size: inherit;
-      padding: 0;
-      margin-left: 0.25em;
-      vertical-align: middle;
-    }
-
-    .locate-btn:hover {
-      opacity: 0.7;
-    }
-
-    #webCal {
-      width: 70%;
-      max-width: 380px;
-      padding: 6px 10px;
-      font-size: 14px;
-      border: 1px solid #dadce0;
-      border-radius: 4px;
-      box-sizing: border-box;
-    }
-
-    #copy {
-      padding: 6px 14px;
-      font-size: 14px;
-      border: 1px solid #dadce0;
-      border-radius: 4px;
-      background: #f1f3f4;
-      cursor: pointer;
-    }
-
-    #copy:hover {
-      background: #e8eaed;
-    }
-
-    #gcal a {
-      color: #1a73e8;
-      font-size: 13px;
-      text-decoration: none;
-    }
-
-    #gcal a:hover {
-      text-decoration: underline;
-    }
-
-    .calendar-preview {
-      margin-top: 1.8rem;
-      background: #ffffff;
-      border: 1px solid #dadce0;
-      border-radius: 8px;
-      overflow: hidden;
-      box-shadow: 0 1px 3px rgba(60,64,67,0.15), 0 1px 2px rgba(60,64,67,0.25);
-      text-align: left;
-    }
-
-    .calendar-preview-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 8px 12px;
-      background: #f8f9fa;
-      border-bottom: 1px solid #dadce0;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .calendar-title {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 13px;
-    }
-
-    .preview-subtitle {
-      color: #70757a;
-      font-size: 11px;
-    }
-
-    .calendar-status {
-      font-size: 11px;
-      color: #1a73e8;
-      font-style: italic;
-    }
-
-    .gcal-view {
-      display: flex;
-      flex-direction: column;
-      background: #ffffff;
-    }
-
-    .gcal-header-row {
-      display: flex;
-      border-bottom: 1px solid #dadce0;
-      background: #ffffff;
-    }
-
-    .gcal-time-col-header {
-      width: 44px;
-      flex-shrink: 0;
-      border-right: 1px solid #dadce0;
-    }
-
-    .gcal-day-header {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      padding: 6px 0;
-      border-right: 1px solid #dadce0;
-    }
-
-    .gcal-day-header:last-child {
-      border-right: none;
-    }
-
-    .day-name {
-      font-size: 10px;
-      font-weight: 500;
-      color: #70757a;
-      letter-spacing: 0.5px;
-    }
-
-    .day-number {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 22px;
-      height: 22px;
-      font-size: 12px;
-      font-weight: 500;
-      color: #3c4043;
-      border-radius: 50%;
-      margin-top: 2px;
-    }
-
-    .day-number.active-day {
-      background: #1a73e8;
-      color: #ffffff;
-    }
-
-    .gcal-body {
-      display: flex;
-      height: 320px;
-      position: relative;
-    }
-
-    .gcal-time-gutter {
-      width: 44px;
-      flex-shrink: 0;
-      border-right: 1px solid #dadce0;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      padding: 4px 4px 4px 0;
-      box-sizing: border-box;
-      user-select: none;
-    }
-
-    .time-slot-label {
-      font-size: 10px;
-      color: #70757a;
-      text-align: right;
-      height: 0;
-      line-height: 0;
-    }
-
-    .gcal-days-grid {
-      display: flex;
-      flex: 1;
-      position: relative;
-    }
-
-    .gcal-day-col {
-      flex: 1;
-      position: relative;
-      border-right: 1px solid #dadce0;
-      overflow: hidden;
-    }
-
-    .gcal-day-col:last-child {
-      border-right: none;
-    }
-
-    .grid-line {
-      position: absolute;
-      left: 0;
-      right: 0;
-      border-top: 1px solid #f1f3f4;
-      pointer-events: none;
-    }
-
-    .events-layer {
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-    }
-
-    .gcal-event {
-      position: absolute;
-      border-radius: 4px;
-      padding: 2px 4px;
-      box-sizing: border-box;
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      line-height: 1.2;
-      transition: transform 0.1s ease;
-      cursor: default;
-    }
-
-    .gcal-event:hover {
-      transform: scale(1.02);
-      z-index: 10;
-    }
-
-    .gcal-event-lunch {
-      background: #e8f0fe;
-      border-left: 3px solid #1a73e8;
-      color: #174ea6;
-    }
-
-    .gcal-event-meeting {
-      background: #e6f4ea;
-      border-left: 3px solid #137333;
-      color: #0d652d;
-    }
-
-    .gcal-event-dinner {
-      background: #f3e8fd;
-      border-left: 3px solid #8e24aa;
-      color: #7627bb;
-    }
-
-    .gcal-event-sunblock {
-      background: #fef7e0;
-      border-left: 3px solid #f9ab00;
-      color: #b06000;
-      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
-      font-weight: 500;
-    }
-
-    .event-time {
-      font-size: 9px;
-      opacity: 0.85;
-    }
-
-    .event-title {
-      font-size: 11px;
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .event-sunblock-text {
-      font-size: 10px;
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .libleft {
-      font-size: large;
-      position: fixed;
-      left: 10px;
-      bottom: 10px;
-    }
-
-    #urlBoxContainer {
-      display: none;
-      margin-top: 1rem;
-      transition: all 0.2s ease;
-    }
-
-    #sunIcon:hover {
-      opacity: 0.8;
-      transform: scale(1.1);
-      display: inline-block;
-    }
-  </style>
 </head>
 
 <body>
+  <main class="centered">
+    <header class="site-header">
+      <h1>
+        Sunblock
+        <button
+          type="button"
+          id="sunToggle"
+          class="sun-toggle"
+          aria-expanded="false"
+          aria-controls="urlBoxContainer"
+          aria-label="Toggle direct calendar URL"
+        >☀️</button>
+      </h1>
 
-  <div class="centered">
-    <h1>Sunblock 0.5a <span id="sunIcon" style="cursor: pointer; user-select: none;" title="Click for direct webcal URL">☀️</span></h1>
-    <br>📅 <a href="" id="webcalURL"><span id="city" contenteditable="plaintext-only" spellcheck="false" title="Click to edit city name"></span></a>
-    <button class="locate-btn" onclick="usePreciseLocation()" title="Use precise location">📍</button>
-    Weather Calendar.<br>
+      <div class="location-bar">
+        <span>Weather calendar for</span>
+        <button
+          type="button"
+          id="cityTrigger"
+          class="city-trigger"
+          aria-expanded="false"
+          aria-controls="locationSearchWrap"
+        >
+          <span id="cityLabel">Detecting location</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m6 9 6 6 6-6"/>
+          </svg>
+        </button>
+        <button
+          type="button"
+          id="locateBtn"
+          class="locate-btn"
+          aria-label="Use current GPS location"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/>
+            <circle cx="12" cy="10" r="3"/>
+          </svg>
+        </button>
+      </div>
 
-    <div id="urlBoxContainer">
-      <input type="text" id="webCal" value=""></input>
-      <input type="button" id="copy" value="Copy" onclick="copyCal()"></input>
-      <br>
-      <span id="gcal"></span>
+      <search id="locationSearchWrap" class="location-search-wrap" hidden>
+        <div class="search-input-row">
+          <label for="locationInput" class="visually-hidden">Search city or US ZIP code</label>
+          <input
+            type="search"
+            id="locationInput"
+            class="search-input"
+            placeholder="City or US ZIP"
+            autocomplete="address-level2"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="search"
+            role="combobox"
+            aria-expanded="false"
+            aria-autocomplete="list"
+            aria-controls="searchResults"
+          >
+          <button type="button" id="cancelSearchBtn" class="search-cancel-btn">Done</button>
+        </div>
+        <ul id="searchResults" class="search-results" role="listbox" aria-label="Matching locations" hidden></ul>
+      </search>
+    </header>
+
+    <div id="urlBoxContainer" class="url-disclosure" hidden>
+      <div class="url-row">
+        <label for="webCal" class="visually-hidden">Calendar subscription URL</label>
+        <input type="url" id="webCal" value="" readonly>
+        <span class="copy-wrap">
+          <button type="button" id="copyBtn" class="copy-btn" command="--copy" commandfor="webCal">
+            <svg class="icon-copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>
+              <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+            </svg>
+            <svg class="icon-check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 6 9 17l-5-5"/>
+            </svg>
+            <span>Copy URL</span>
+          </button>
+          <span id="copyStatus" class="copy-status" role="status"></span>
+        </span>
+      </div>
     </div>
 
-    <!-- 3-Day Visual Demo (Google Calendar personal events + live Sunblock overlay) -->
-    <div class="calendar-preview">
-      <div class="calendar-preview-header">
-        <div class="calendar-title">
-          <span class="gcal-icon">🗓️</span>
-          <strong>3-Day Calendar Preview</strong>
-          <span class="preview-subtitle">(Personal schedule + live Sunblock forecast overlay)</span>
+    <section class="apple-cal">
+      <h2 class="visually-hidden">Apple Calendar 14-day weather preview</h2>
+      <div class="cal-toolbar">
+        <div class="cal-toolbar-left">
+          <span class="traffic-lights" aria-hidden="true">
+            <span class="tl tl-red"></span>
+            <span class="tl tl-yellow"></span>
+            <span class="tl tl-green"></span>
+          </span>
+          <span id="calMonthTitle" class="cal-month-title">Calendar</span>
+          <span id="calSyncStatus" class="cal-sync-status" data-state="loading">
+            <span class="sync-dot" aria-hidden="true"></span>
+            <span id="calSyncText">Loading</span>
+          </span>
         </div>
-        <div id="calendarStatus" class="calendar-status">Polling /cal...</div>
-      </div>
-      <div class="gcal-view">
-        <div class="gcal-header-row">
-          <div class="gcal-time-col-header"></div>
-          <div class="gcal-day-header" id="dayHeader0">
-            <span class="day-name">TODAY</span>
-            <span class="day-number active-day" id="dayNum0">-</span>
-          </div>
-          <div class="gcal-day-header" id="dayHeader1">
-            <span class="day-name">TOMORROW</span>
-            <span class="day-number" id="dayNum1">-</span>
-          </div>
-          <div class="gcal-day-header" id="dayHeader2">
-            <span class="day-name" id="dayName2">DAY 3</span>
-            <span class="day-number" id="dayNum2">-</span>
-          </div>
-        </div>
-        <div class="gcal-body">
-          <div class="gcal-time-gutter">
-            <div class="time-slot-label">8 AM</div>
-            <div class="time-slot-label">10 AM</div>
-            <div class="time-slot-label">12 PM</div>
-            <div class="time-slot-label">2 PM</div>
-            <div class="time-slot-label">4 PM</div>
-            <div class="time-slot-label">6 PM</div>
-            <div class="time-slot-label">8 PM</div>
-          </div>
-          <div class="gcal-days-grid">
-            <div class="gcal-day-col" id="dayCol0">
-              <div class="grid-line" style="top:0%"></div>
-              <div class="grid-line" style="top:15.4%"></div>
-              <div class="grid-line" style="top:30.8%"></div>
-              <div class="grid-line" style="top:46.2%"></div>
-              <div class="grid-line" style="top:61.5%"></div>
-              <div class="grid-line" style="top:76.9%"></div>
-              <div class="grid-line" style="top:92.3%"></div>
-              <div class="events-layer" id="eventsDay0"></div>
-            </div>
-            <div class="gcal-day-col" id="dayCol1">
-              <div class="grid-line" style="top:0%"></div>
-              <div class="grid-line" style="top:15.4%"></div>
-              <div class="grid-line" style="top:30.8%"></div>
-              <div class="grid-line" style="top:46.2%"></div>
-              <div class="grid-line" style="top:61.5%"></div>
-              <div class="grid-line" style="top:76.9%"></div>
-              <div class="grid-line" style="top:92.3%"></div>
-              <div class="events-layer" id="eventsDay1"></div>
-            </div>
-            <div class="gcal-day-col" id="dayCol2">
-              <div class="grid-line" style="top:0%"></div>
-              <div class="grid-line" style="top:15.4%"></div>
-              <div class="grid-line" style="top:30.8%"></div>
-              <div class="grid-line" style="top:46.2%"></div>
-              <div class="grid-line" style="top:61.5%"></div>
-              <div class="grid-line" style="top:76.9%"></div>
-              <div class="grid-line" style="top:92.3%"></div>
-              <div class="events-layer" id="eventsDay2"></div>
-            </div>
+
+        <div class="cal-toolbar-right">
+          <fieldset class="unit-segment">
+            <legend class="visually-hidden">Temperature unit</legend>
+            <label for="unitF">
+              <input type="radio" id="unitF" name="units" value="F" class="visually-hidden" checked>
+              °F
+            </label>
+            <label for="unitC">
+              <input type="radio" id="unitC" name="units" value="C" class="visually-hidden">
+              °C
+            </label>
+          </fieldset>
+
+          <div class="cal-nav-group" role="group" aria-label="Forecast date navigation">
+            <button type="button" id="prevDaysBtn" class="cal-nav-btn" aria-label="Previous 3 days" disabled>‹</button>
+            <button type="button" id="todayBtn" class="cal-nav-btn" disabled>Today</button>
+            <button type="button" id="nextDaysBtn" class="cal-nav-btn" aria-label="Next 3 days">›</button>
           </div>
         </div>
       </div>
+
+      <div class="cal-header-row">
+        <div class="cal-gutter-col"></div>
+        <div class="cal-day-header" id="dayHeader0">
+          <span class="day-name" id="dayName0">Today</span>
+          <span class="day-number active-day" id="dayNum0">-</span>
+        </div>
+        <div class="cal-day-header" id="dayHeader1">
+          <span class="day-name" id="dayName1">Tomorrow</span>
+          <span class="day-number" id="dayNum1">-</span>
+        </div>
+        <div class="cal-day-header" id="dayHeader2">
+          <span class="day-name" id="dayName2">Day 3</span>
+          <span class="day-number" id="dayNum2">-</span>
+        </div>
+      </div>
+
+      <div class="cal-allday-row">
+        <div class="allday-gutter">all-day</div>
+        <div class="allday-cell" id="allDay0">—</div>
+        <div class="allday-cell" id="allDay1">—</div>
+        <div class="allday-cell" id="allDay2">—</div>
+      </div>
+
+      <div class="cal-body">
+        <div class="cal-time-gutter" aria-hidden="true">
+          <div class="time-slot-label">8 AM</div>
+          <div class="time-slot-label">10 AM</div>
+          <div class="time-slot-label">12 PM</div>
+          <div class="time-slot-label">2 PM</div>
+          <div class="time-slot-label">4 PM</div>
+          <div class="time-slot-label">6 PM</div>
+          <div class="time-slot-label">8 PM</div>
+        </div>
+        <div class="cal-days-grid">
+          <div class="cal-day-col" id="dayCol0">
+            <div class="grid-lines" aria-hidden="true">
+              <div class="grid-line" style="top:0%"></div>
+              <div class="grid-line" style="top:16.67%"></div>
+              <div class="grid-line" style="top:33.33%"></div>
+              <div class="grid-line" style="top:50%"></div>
+              <div class="grid-line" style="top:66.67%"></div>
+              <div class="grid-line" style="top:83.33%"></div>
+              <div class="grid-line" style="top:100%"></div>
+            </div>
+            <div class="events-layer" id="eventsDay0"></div>
+          </div>
+          <div class="cal-day-col" id="dayCol1">
+            <div class="grid-lines" aria-hidden="true">
+              <div class="grid-line" style="top:0%"></div>
+              <div class="grid-line" style="top:16.67%"></div>
+              <div class="grid-line" style="top:33.33%"></div>
+              <div class="grid-line" style="top:50%"></div>
+              <div class="grid-line" style="top:66.67%"></div>
+              <div class="grid-line" style="top:83.33%"></div>
+              <div class="grid-line" style="top:100%"></div>
+            </div>
+            <div class="events-layer" id="eventsDay1"></div>
+          </div>
+          <div class="cal-day-col" id="dayCol2">
+            <div class="grid-lines" aria-hidden="true">
+              <div class="grid-line" style="top:0%"></div>
+              <div class="grid-line" style="top:16.67%"></div>
+              <div class="grid-line" style="top:33.33%"></div>
+              <div class="grid-line" style="top:50%"></div>
+              <div class="grid-line" style="top:66.67%"></div>
+              <div class="grid-line" style="top:83.33%"></div>
+              <div class="grid-line" style="top:100%"></div>
+            </div>
+            <div class="events-layer" id="eventsDay2"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="cal-options-bar">
+        <div class="cal-toggles">
+          <label class="toggle-check" for="optPrecip">
+            <input type="checkbox" id="optPrecip" checked>
+            <span>Rain &amp; snow</span>
+          </label>
+          <label class="toggle-check" for="optWind">
+            <input type="checkbox" id="optWind">
+            <span>Windy</span>
+          </label>
+          <label class="toggle-check" for="optSun">
+            <input type="checkbox" id="optSun">
+            <span>Sunset</span>
+          </label>
+          <label class="toggle-check" for="optNow">
+            <input type="checkbox" id="optNow" checked>
+            <span>Current</span>
+          </label>
+          <span class="cal-select-wrap">
+            <label for="optUv">UV</label>
+            <select id="optUv" class="cal-select">
+              <option value="1">1+</option>
+              <option value="3" selected>3+</option>
+              <option value="6">6+</option>
+              <option value="off">Off</option>
+            </select>
+          </span>
+          <label class="toggle-check" for="optSample">
+            <input type="checkbox" id="optSample" checked>
+            <span>Sample schedule</span>
+          </label>
+        </div>
+        <span class="free-badge">Marked Free</span>
+      </div>
+    </section>
 
     <div class="subscribe-buttons">
-      <a id="appleCalBtn" class="btn-apple" href="" title="Subscribe via Apple/Web Calendar">Apple/Web Calendar</a>
-      <a id="googleCalBtn" class="btn-google" href="" target="_blank" title="Subscribe via Google Calendar">Google Calendar</a>
+      <a id="appleCalBtn" class="btn-apple" href="">Add to Apple Calendar</a>
+      <a id="googleCalBtn" class="btn-google" href="" target="_blank" rel="noopener">Add to Google Calendar</a>
+    </div>
+
+    <div class="secondary-links">
+      <a id="outlookCalLink" href="" target="_blank" rel="noopener">Outlook</a>
+      <span aria-hidden="true">·</span>
+      <button type="button" id="showUrlAction" class="text-action">Copy webcal URL</button>
+      <span aria-hidden="true">·</span>
+      <a id="downloadIcsLink" href="" download="sunblock.ics">Download .ics</a>
+      <span aria-hidden="true">·</span>
+      <a href="/tide.html">NOAA Tide Calendar</a>
+    </div>
+  </main>
+
+  <div id="eventInspector" class="event-inspector" popover="auto" aria-labelledby="inspectorTitle">
+    <div class="inspector-head">
+      <h2 id="inspectorTitle" class="inspector-title">Forecast event</h2>
+      <button type="button" id="inspectorClose" class="inspector-close" aria-label="Close event details">×</button>
+    </div>
+    <p id="inspectorTime" class="inspector-time"></p>
+    <p id="inspectorDesc" class="inspector-desc"></p>
+    <div class="inspector-meta">
+      <span id="inspectorLoc"></span>
+      <span>Availability: Free</span>
     </div>
   </div>
 
-  <div class="libleft">
-    👨‍💻 <a href="http://cwmoriarty.com">cwmoriarty.com</a>
-    <div style="font-size: 10px; opacity: 0.6; margin-top: 4px;">Built 2026-10-28 18:37 UTC</div>
-  </div>
+  <footer class="libleft">
+    <div class="libleft-row">
+      <span>👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></span>
+      <span class="libleft-sep" aria-hidden="true">·</span>
+      <a href="/tide.html">Tides</a>
+    </div>
+    <div class="build-meta">Sunblock 0.6a · Built 2026-11-25 18:08 UTC</div>
+  </footer>
 
-  <script type="text/javascript">
-    const usStates = {
-      "Alabama": "AL", "Alaska": "AK", "Arizona": "AZ", "Arkansas": "AR", "California": "CA",
-      "Colorado": "CO", "Connecticut": "CT", "Delaware": "DE", "Florida": "FL", "Georgia": "GA",
-      "Hawaii": "HI", "Idaho": "ID", "Illinois": "IL", "Indiana": "IN", "Iowa": "IA",
-      "Kansas": "KS", "Kentucky": "KY", "Louisiana": "LA", "Maine": "ME", "Maryland": "MD",
-      "Massachusetts": "MA", "Michigan": "MI", "Minnesota": "MN", "Mississippi": "MS", "Missouri": "MO",
-      "Montana": "MT", "Nebraska": "NE", "Nevada": "NV", "New Hampshire": "NH", "New Jersey": "NJ",
-      "New Mexico": "NM", "New York": "NY", "North Carolina": "NC", "North Dakota": "ND", "Ohio": "OH",
-      "Oklahoma": "OK", "Oregon": "OR", "Pennsylvania": "PA", "Rhode Island": "RI", "South Carolina": "SC",
-      "South Dakota": "SD", "Tennessee": "TN", "Texas": "TX", "Utah": "UT", "Vermont": "VT",
-      "Virginia": "VA", "Washington": "WA", "West Virginia": "WV", "Wisconsin": "WI", "Wyoming": "WY",
-      "District of Columbia": "DC"
+  <script type="module">
+    import {
+      detectIpLocation,
+      reverseGeocodeCoords,
+      searchLocations,
+      fetchWeatherPreview,
+      formatClockFromIso,
+      parseLocalDateKey,
+      formatLocalDateKey,
+      getCurrentTimeInTimezone,
+      buildOutlookSubscribeUrl,
+      wireCopyButtons,
+      loadSavedState,
+      saveState
+    } from "./sunblock-core.js";
+
+    const STORAGE_KEY = "sunblock_prefs_v2";
+
+    const state = {
+      name: "",
+      lat: 42.56,
+      lon: -70.88,
+      country: "US",
+      units: "F",
+      minUV: "3",
+      includePrecip: true,
+      includeWind: false,
+      includeSun: false,
+      includeNow: true,
+      showSample: true,
+      dayOffset: 0,
+      resolved: false
     };
 
-    let currentLat = 0;
-    let currentLon = 0;
-    let currentCountry = "US";
-    const citySpan = document.getElementById("city");
+    let currentModel = { dailySummary: [], events: [] };
 
-    function updateCalendarLinks(cityName) {
-      let url = 'sunblock.app/cal/?lat=' + currentLat.toFixed(2) + '&lon=' + currentLon.toFixed(2) + '&loc=' + encodeURIComponent(cityName || '');
-      if (currentCountry !== "US" && currentCountry !== "us") {
-        url += '&units=C';
-      }
-      document.getElementById("webCal").value = 'https://' + url;
-      document.getElementById("webcalURL").href = 'webcal://' + url;
-      debouncePollLiveCalendar();
+    const cityLabel = document.getElementById("cityLabel");
+    const cityTrigger = document.getElementById("cityTrigger");
+    const locateBtn = document.getElementById("locateBtn");
+    const locationSearchWrap = document.getElementById("locationSearchWrap");
+    const locationInput = document.getElementById("locationInput");
+    const cancelSearchBtn = document.getElementById("cancelSearchBtn");
+    const searchResults = document.getElementById("searchResults");
+    const sunToggle = document.getElementById("sunToggle");
+    const showUrlAction = document.getElementById("showUrlAction");
+    const urlBoxContainer = document.getElementById("urlBoxContainer");
+    const webCalInput = document.getElementById("webCal");
+    const appleCalBtn = document.getElementById("appleCalBtn");
+    const googleCalBtn = document.getElementById("googleCalBtn");
+    const outlookCalLink = document.getElementById("outlookCalLink");
+    const downloadIcsLink = document.getElementById("downloadIcsLink");
+    const optPrecip = document.getElementById("optPrecip");
+    const optWind = document.getElementById("optWind");
+    const optSun = document.getElementById("optSun");
+    const optNow = document.getElementById("optNow");
+    const optUv = document.getElementById("optUv");
+    const optSample = document.getElementById("optSample");
+    const prevDaysBtn = document.getElementById("prevDaysBtn");
+    const todayBtn = document.getElementById("todayBtn");
+    const nextDaysBtn = document.getElementById("nextDaysBtn");
+    const unitRadios = document.querySelectorAll('input[name="units"]');
+    const inspector = document.getElementById("eventInspector");
+    const inspectorClose = document.getElementById("inspectorClose");
+
+    wireCopyButtons();
+
+    function setSyncStatus(text, statusState) {
+      const wrap = document.getElementById("calSyncStatus");
+      const label = document.getElementById("calSyncText");
+      if (wrap) wrap.setAttribute("data-state", statusState);
+      if (label) label.textContent = text;
     }
 
-    let pollTimer = null;
-    function debouncePollLiveCalendar() {
-      clearTimeout(pollTimer);
-      pollTimer = setTimeout(pollLiveCalendarData, 400);
+    function parsedMinUvValue() {
+      if (state.minUV === "off") return Infinity;
+      const num = Number(state.minUV);
+      return Number.isFinite(num) ? num : 3;
     }
 
-    function parseICS(icsText) {
-      const events = [];
-      const blocks = icsText.split("BEGIN:VEVENT");
-      for (let i = 1; i < blocks.length; i++) {
-        const block = blocks[i].split("END:VEVENT")[0];
-        const dtMatch = block.match(/DTSTART[^:]*:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})/);
-        const summaryMatch = block.match(/SUMMARY:([^\r\n]+)/);
-        if (dtMatch && summaryMatch) {
-          const year = parseInt(dtMatch[1], 10);
-          const month = parseInt(dtMatch[2], 10) - 1;
-          const day = parseInt(dtMatch[3], 10);
-          const hour = parseInt(dtMatch[4], 10);
-          const minute = parseInt(dtMatch[5], 10);
-          events.push({
-            year, month, day, hour, minute,
-            summary: summaryMatch[1].trim()
-          });
-        }
-      }
-      return events;
+    function buildSubscriptionQuery() {
+      const qs = new URLSearchParams({
+        lat: state.lat.toFixed(2),
+        lon: state.lon.toFixed(2),
+        loc: state.name || "Your Location"
+      });
+      if (state.units === "C") qs.set("units", "C");
+      if (state.minUV !== "3") qs.set("uv", state.minUV);
+      if (!state.includePrecip) qs.set("precip", "0");
+      if (state.includeWind) qs.set("wind", "1");
+      if (state.includeSun) qs.set("sun", "1");
+      if (!state.includeNow) qs.set("now", "0");
+      return `?${qs.toString()}`;
     }
 
-    async function pollLiveCalendarData() {
-      const statusEl = document.getElementById("calendarStatus");
-      if (statusEl) statusEl.textContent = "Updating live forecast...";
+    function syncLinksAndPersistence() {
+      const query = buildSubscriptionQuery();
+      const calPath = `sunblock.app/cal/${query}`;
+      const webcalUrl = `webcal://${calPath}`;
+      const httpsUrl = `https://${calPath}`;
+      const calTitle = `Sunblock (${state.name || "Weather"})`;
 
-      let unitsParam = "";
-      if (currentCountry !== "US" && currentCountry !== "us") {
-        unitsParam = "&units=C";
+      webCalInput.value = httpsUrl;
+      appleCalBtn.href = webcalUrl;
+      googleCalBtn.href = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}`;
+      outlookCalLink.href = buildOutlookSubscribeUrl(httpsUrl, calTitle);
+      downloadIcsLink.href = httpsUrl;
+
+      if (state.resolved) {
+        saveState(STORAGE_KEY, {
+          name: state.name,
+          lat: state.lat,
+          lon: state.lon,
+          country: state.country,
+          units: state.units,
+          minUV: state.minUV,
+          includePrecip: state.includePrecip,
+          includeWind: state.includeWind,
+          includeSun: state.includeSun,
+          includeNow: state.includeNow,
+          showSample: state.showSample
+        });
       }
-
-      const locParam = encodeURIComponent(citySpan ? citySpan.textContent.trim() : "");
-      const calQuery = `?lat=${currentLat.toFixed(2)}&lon=${currentLon.toFixed(2)}&loc=${locParam}${unitsParam}`;
-      const candidateUrls = [
-        `/cal/${calQuery}`,
-        `https://sunblock.app/cal/${calQuery}`,
-        `https://us-central1-sunblock-poc.cloudfunctions.net/cal${calQuery}`
-      ];
-
-      let icsText = null;
-      for (const candidate of candidateUrls) {
-        try {
-          const res = await fetch(candidate);
-          if (res.ok) {
-            const text = await res.text();
-            if (text && text.includes("BEGIN:VCALENDAR")) {
-              icsText = text;
-              break;
-            }
-          }
-        } catch (e) {
-          // Try next endpoint candidate
-        }
-      }
-
-      if (!icsText) {
-        if (statusEl) statusEl.textContent = "Demo: Personal Schedule (Live feed offline)";
-        renderCalendarDemo([]);
-        return;
-      }
-
-      if (statusEl) statusEl.textContent = "Live forecast synced";
-      const events = parseICS(icsText);
-      renderCalendarDemo(events);
     }
 
-    function renderCalendarDemo(sunblockEvents) {
-      const now = new Date();
-      const days = [
-        new Date(now.getFullYear(), now.getMonth(), now.getDate()),
-        new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
-        new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2)
-      ];
+    let previewAbort = null;
+    async function refreshPreview() {
+      if (!state.resolved) return;
+      if (previewAbort) previewAbort.abort();
+      previewAbort = new AbortController();
+      setSyncStatus("Updating", "loading");
 
-      const weekdayNames = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+      try {
+        const { model } = await fetchWeatherPreview({
+          lat: state.lat,
+          lon: state.lon,
+          units: state.units,
+          minUV: parsedMinUvValue(),
+          includeNow: state.includeNow,
+          includePrecip: state.includePrecip,
+          includeWind: state.includeWind,
+          includeSun: state.includeSun
+        }, previewAbort.signal);
+        currentModel = model;
+        setSyncStatus("Live", "synced");
+        renderAppleCalendar();
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        console.error("Forecast preview error:", err);
+        currentModel = { dailySummary: [], events: [] };
+        setSyncStatus("Offline", "offline");
+        renderAppleCalendar();
+      }
+    }
 
+    const supportsNativePopover = Object.hasOwn(HTMLElement.prototype, "popover");
+
+    function openEventInspector(ev) {
+      const titleEl = document.getElementById("inspectorTitle");
+      const timeEl = document.getElementById("inspectorTime");
+      const descEl = document.getElementById("inspectorDesc");
+      const locEl = document.getElementById("inspectorLoc");
+      if (!inspector || !titleEl) return;
+
+      titleEl.textContent = ev.summary;
+      const clock = formatClockFromIso(ev.isoStart);
+      const dateStr = ev.isoStart ? ev.isoStart.slice(0, 10) : "";
+      const durText = ev.kind === "now" || ev.kind === "sun" ? "15 min" : "1 hour";
+      timeEl.textContent = `${dateStr}${clock ? ` at ${clock}` : ""} · ${durText}`;
+      descEl.textContent = ev.description || ev.condition || "Sunblock forecast event";
+      locEl.textContent = state.name || "Selected location";
+
+      if (supportsNativePopover) {
+        inspector.showPopover();
+      } else {
+        inspector.classList.add("is-open");
+      }
+    }
+
+    function closeEventInspector() {
+      if (!inspector) return;
+      if (supportsNativePopover) {
+        if (inspector.matches(":popover-open")) inspector.hidePopover();
+      } else {
+        inspector.classList.remove("is-open");
+      }
+    }
+
+    if (inspectorClose) {
+      inspectorClose.addEventListener("click", closeEventInspector);
+    }
+
+    function intervalsOverlap(aTop, aBottom, bTop, bBottom) {
+      return aTop < bBottom && bTop < aBottom;
+    }
+
+    function renderAppleCalendar() {
+      const model = currentModel;
+      const tzNow = getCurrentTimeInTimezone(model.timezone);
+      const totalAvailDays = model.dailySummary?.length || 0;
+      const maxOffset = Math.max(0, totalAvailDays - 3);
+      if (state.dayOffset > maxOffset) state.dayOffset = maxOffset;
+
+      prevDaysBtn.disabled = state.dayOffset <= 0;
+      todayBtn.disabled = state.dayOffset === 0;
+      nextDaysBtn.disabled = totalAvailDays <= 3 || state.dayOffset >= maxOffset;
+
+      const baseLocal = new Date();
+      const sliceSummaries = (model.dailySummary || []).slice(state.dayOffset, state.dayOffset + 3);
+      const parsedDays = sliceSummaries.map((s) => parseLocalDateKey(s.date)).filter(Boolean);
+
+      const days = parsedDays.length === 3
+        ? parsedDays
+        : [
+            new Date(baseLocal.getFullYear(), baseLocal.getMonth(), baseLocal.getDate() + state.dayOffset),
+            new Date(baseLocal.getFullYear(), baseLocal.getMonth(), baseLocal.getDate() + state.dayOffset + 1),
+            new Date(baseLocal.getFullYear(), baseLocal.getMonth(), baseLocal.getDate() + state.dayOffset + 2)
+          ];
+
+      const monthTitle = document.getElementById("calMonthTitle");
+      if (monthTitle) {
+        const firstMonth = days[0].toLocaleDateString(undefined, { month: "long" });
+        const lastMonth = days[2].toLocaleDateString(undefined, { month: "long" });
+        const yearStr = days[2].getFullYear();
+        monthTitle.textContent = firstMonth === lastMonth
+          ? `${firstMonth} ${yearStr}`
+          : `${days[0].toLocaleDateString(undefined, { month: "short" })} – ${days[2].toLocaleDateString(undefined, { month: "short" })} ${yearStr}`;
+      }
+
+      const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
       days.forEach((d, idx) => {
-        const numEl = document.getElementById("dayNum" + idx);
-        if (numEl) numEl.textContent = d.getDate();
-        if (idx === 2) {
-          const nameEl = document.getElementById("dayName2");
-          if (nameEl) nameEl.textContent = weekdayNames[d.getDay()];
+        const isoDate = formatLocalDateKey(d);
+        const isToday = isoDate === tzNow.dateKey;
+        const headerEl = document.getElementById(`dayHeader${idx}`);
+        const nameEl = document.getElementById(`dayName${idx}`);
+        const numEl = document.getElementById(`dayNum${idx}`);
+        if (headerEl) headerEl.classList.toggle("day-header-today", isToday);
+        if (nameEl) nameEl.textContent = weekdayNames[d.getDay()];
+        if (numEl) {
+          numEl.textContent = String(d.getDate());
+          numEl.classList.toggle("active-day", isToday);
+        }
+
+        const allDayEl = document.getElementById(`allDay${idx}`);
+        const summary = sliceSummaries[idx];
+        if (allDayEl) {
+          if (summary && summary.high !== null && summary.low !== null) {
+            const unit = model.tempUnit || `°${state.units}`;
+            const sunPart = summary.sunrise && summary.sunset
+              ? ` · ${summary.sunrise.replace(" AM", "a")}–${summary.sunset.replace(" PM", "p")}`
+              : "";
+            allDayEl.textContent = `${summary.high}${unit} / ${summary.low}${unit}${sunPart}`;
+          } else {
+            allDayEl.textContent = "—";
+          }
         }
       });
 
-      // Personal calendar events for the 3-day demo (Lunch, Dinner, Meeting)
-      const personalEvents = [
-        // Day 0: Today
+      const sampleTemplates = [
         [
           { title: "Lunch", time: "12:00 PM", startHour: 12, startMin: 0, durationHours: 1, type: "lunch" },
           { title: "Meeting", time: "2:30 PM", startHour: 14, startMin: 30, durationHours: 1, type: "meeting" }
         ],
-        // Day 1: Tomorrow
         [
           { title: "Lunch", time: "12:30 PM", startHour: 12, startMin: 30, durationHours: 1, type: "lunch" },
           { title: "Dinner", time: "6:30 PM", startHour: 18, startMin: 30, durationHours: 1.5, type: "dinner" }
         ],
-        // Day 2: Day after tomorrow
         [
           { title: "Meeting", time: "10:00 AM", startHour: 10, startMin: 0, durationHours: 1, type: "meeting" },
           { title: "Dinner", time: "7:00 PM", startHour: 19, startMin: 0, durationHours: 1.5, type: "dinner" }
@@ -616,310 +561,462 @@
       ];
 
       const startDayHour = 8;
-      const totalHours = 13; // 8 AM to 9 PM
+      const totalHours = 12; // 8 AM to 8 PM
+      const cardHeightPct = 9;
 
       for (let dayIdx = 0; dayIdx < 3; dayIdx++) {
-        const targetDate = days[dayIdx];
-        const container = document.getElementById("eventsDay" + dayIdx);
+        const isoDatePrefix = formatLocalDateKey(days[dayIdx]);
+        const container = document.getElementById(`eventsDay${dayIdx}`);
         if (!container) continue;
-        container.innerHTML = "";
+        container.textContent = "";
 
-        // Personal events on left half
-        personalEvents[dayIdx].forEach(ev => {
-          const topPercent = Math.max(0, Math.min(90, ((ev.startHour + ev.startMin / 60 - startDayHour) / totalHours) * 100));
-          const heightPercent = Math.max(6, (ev.durationHours / totalHours) * 100);
+        if (isoDatePrefix === tzNow.dateKey) {
+          const curHour = tzNow.hour + tzNow.minute / 60;
+          if (curHour >= startDayHour && curHour <= startDayHour + totalHours) {
+            const nowLine = document.createElement("div");
+            nowLine.className = "now-line";
+            nowLine.style.top = `${(((curHour - startDayHour) / totalHours) * 100).toFixed(1)}%`;
+            container.appendChild(nowLine);
+          }
+        }
 
+        const daySamples = state.showSample ? sampleTemplates[(state.dayOffset + dayIdx) % 3] : [];
+        const positionedPersonal = daySamples.map((ev) => {
+          const topPct = Math.max(0, Math.min(86, ((ev.startHour + ev.startMin / 60 - startDayHour) / totalHours) * 100));
+          const heightPct = Math.max(10, (ev.durationHours / totalHours) * 100);
+          return { ...ev, topPct, bottomPct: topPct + heightPct, heightPct };
+        });
+
+        const dayEvents = (model.events || [])
+          .filter((ev) => typeof ev.isoStart === "string" && ev.isoStart.startsWith(isoDatePrefix))
+          .map((ev) => {
+            const match = ev.isoStart.match(/T(\d{2}):(\d{2})/);
+            const hour = match ? parseInt(match[1], 10) : 12;
+            const minute = match ? parseInt(match[2], 10) : 0;
+            const outOfWindow = hour < startDayHour || hour > startDayHour + totalHours;
+            return { ...ev, hour, minute, outOfWindow };
+          })
+          .sort((a, b) => (a.hour * 60 + a.minute) - (b.hour * 60 + b.minute));
+
+        let minNextTopPct = 0;
+        const positionedWeather = dayEvents.map((ev) => {
+          const rawTopPct = ((ev.hour + ev.minute / 60 - startDayHour) / totalHours) * 100;
+          const clampedTopPct = Math.max(0, Math.min(89, rawTopPct));
+          const topPct = Math.min(89, Math.max(clampedTopPct, minNextTopPct));
+          minNextTopPct = topPct + cardHeightPct + 1.5;
+          return { ...ev, topPct, bottomPct: topPct + cardHeightPct };
+        });
+
+        // Reverse pass so late-evening stacked events never overlap at the bottom edge
+        for (let k = positionedWeather.length - 2; k >= 0; k--) {
+          const maxAllowedTop = positionedWeather[k + 1].topPct - cardHeightPct - 1.5;
+          if (positionedWeather[k].topPct > maxAllowedTop) {
+            positionedWeather[k].topPct = Math.max(0, maxAllowedTop);
+            positionedWeather[k].bottomPct = positionedWeather[k].topPct + cardHeightPct;
+          }
+        }
+
+        positionedPersonal.forEach((ev) => {
+          const collides = positionedWeather.some((w) => intervalsOverlap(ev.topPct, ev.bottomPct, w.topPct, w.bottomPct));
           const el = document.createElement("div");
-          el.className = `gcal-event gcal-event-${ev.type}`;
-          el.style.top = topPercent.toFixed(1) + "%";
-          el.style.height = heightPercent.toFixed(1) + "%";
-          el.style.left = "2px";
-          el.style.width = "47%";
-          el.innerHTML = `<span class="event-time">${ev.time}</span><span class="event-title">${ev.title}</span>`;
+          el.className = `cal-event cal-event-${ev.type}`;
+          el.style.top = `${ev.topPct.toFixed(1)}%`;
+          el.style.minHeight = `${ev.heightPct.toFixed(1)}%`;
+          el.style.left = "0";
+          el.style.width = collides ? "47%" : "100%";
+
+          const timeEl = document.createElement("span");
+          timeEl.className = "event-time";
+          timeEl.textContent = ev.time;
+
+          const titleEl = document.createElement("span");
+          titleEl.className = "event-title";
+          titleEl.textContent = ev.title;
+
+          el.append(timeEl, titleEl);
           container.appendChild(el);
         });
 
-        // Filter live Sunblock events for this day
-        const daySunblockEvents = (sunblockEvents || []).filter(ev => {
-          return ev.year === targetDate.getFullYear() &&
-                 ev.month === targetDate.getMonth() &&
-                 ev.day === targetDate.getDate();
-        });
+        positionedWeather.forEach((ev) => {
+          const collides = positionedPersonal.some((p) => intervalsOverlap(ev.topPct, ev.bottomPct, p.topPct, p.bottomPct));
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cal-event cal-event-sunblock";
+          btn.setAttribute("data-kind", ev.kind || "warm");
+          btn.style.top = `${ev.topPct.toFixed(1)}%`;
+          btn.style.minHeight = `${cardHeightPct}%`;
+          if (collides) {
+            btn.style.right = "0";
+            btn.style.width = "50%";
+          } else {
+            btn.style.left = "0";
+            btn.style.right = "0";
+          }
 
-        // Sunblock events overlaid on right half
-        daySunblockEvents.forEach(ev => {
-          const clampedHour = Math.max(startDayHour, Math.min(20, ev.hour));
-          const topPercent = Math.max(0, Math.min(90, ((clampedHour + ev.minute / 60 - startDayHour) / totalHours) * 100));
-          const heightPercent = 7.5;
-
-          const el = document.createElement("div");
-          el.className = "gcal-event gcal-event-sunblock";
-          el.style.top = topPercent.toFixed(1) + "%";
-          el.style.height = heightPercent.toFixed(1) + "%";
-          el.style.right = "2px";
-          el.style.width = "47%";
-          el.title = `Sunblock: ${ev.summary}`;
-          el.innerHTML = `<span class="event-sunblock-text">${ev.summary}</span>`;
-          container.appendChild(el);
+          const textEl = document.createElement("span");
+          textEl.className = "event-sunblock-text";
+          // Explicitly show clock time if clamped outside 8 AM – 8 PM so nighttime "Now" never reads as 8 AM
+          const displaySummary = collides
+            ? ev.summary.replace(" AM", "a").replace(" PM", "p")
+            : ev.summary;
+          if (ev.outOfWindow) {
+            const clock = formatClockFromIso(ev.isoStart).replace(" AM", "a").replace(" PM", "p");
+            textEl.textContent = `${clock} · ${displaySummary}`;
+          } else {
+            textEl.textContent = displaySummary;
+          }
+          btn.appendChild(textEl);
+          btn.addEventListener("click", () => openEventInspector(ev));
+          container.appendChild(btn);
         });
-      }
-      const webcalUrl = document.getElementById("webcalURL") ? document.getElementById("webcalURL").href : "";
-      if (webcalUrl) {
-        document.getElementById("appleCalBtn").href = webcalUrl;
-        document.getElementById("googleCalBtn").href = 'https://calendar.google.com/calendar/r?cid=' + encodeURIComponent(webcalUrl);
       }
     }
 
-    function setCityAndLinks(name, lat, lon, country) {
-      currentLat = typeof lat === 'number' ? lat : parseFloat(lat) || 0;
-      currentLon = typeof lon === 'number' ? lon : parseFloat(lon) || 0;
-      currentCountry = country || "US";
-      citySpan.textContent = name;
-      updateCalendarLinks(name);
+    function applyLocation(loc, { autoUnit = false } = {}) {
+      state.name = loc.name;
+      state.lat = loc.lat;
+      state.lon = loc.lon;
+      state.country = (loc.country || "US").toUpperCase();
+      state.dayOffset = 0;
+      state.resolved = true;
+
+      if (autoUnit) {
+        state.units = state.country === "US" ? "F" : "C";
+        unitRadios.forEach((r) => { r.checked = r.value === state.units; });
+      }
+
+      cityLabel.textContent = state.name;
+      syncLinksAndPersistence();
+      refreshPreview();
     }
 
-    function usePreciseLocation() {
-      if (!("geolocation" in navigator)) {
-        alert("Geolocation is not supported by your browser.");
+    // 14-day Calendar Pager + Keyboard Navigation
+    function stepOffset(delta) {
+      const total = currentModel.dailySummary?.length || 3;
+      const maxOffset = Math.max(0, total - 3);
+      state.dayOffset = Math.max(0, Math.min(maxOffset, state.dayOffset + delta));
+      renderAppleCalendar();
+    }
+
+    prevDaysBtn.addEventListener("click", () => stepOffset(-3));
+    nextDaysBtn.addEventListener("click", () => stepOffset(3));
+    todayBtn.addEventListener("click", () => {
+      state.dayOffset = 0;
+      renderAppleCalendar();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.key === "ArrowLeft") {
+        stepOffset(-3);
+      } else if (e.key === "ArrowRight") {
+        stepOffset(3);
+      } else if (e.key === "t" || e.key === "T") {
+        state.dayOffset = 0;
+        renderAppleCalendar();
+      }
+    });
+
+    // Location search combobox
+    let searchAbort = null;
+    let searchDebounce = null;
+    let currentMatches = [];
+    let activeIndex = -1;
+    let lastCompEndAt = null;
+
+    function openLocationSearch() {
+      locationSearchWrap.hidden = false;
+      cityTrigger.setAttribute("aria-expanded", "true");
+      locationInput.value = "";
+      locationInput.focus();
+      renderSearchResults([], false);
+    }
+
+    function closeLocationSearch(returnFocus = false) {
+      locationSearchWrap.hidden = true;
+      cityTrigger.setAttribute("aria-expanded", "false");
+      searchResults.hidden = true;
+      locationInput.setAttribute("aria-expanded", "false");
+      locationInput.removeAttribute("aria-activedescendant");
+      currentMatches = [];
+      activeIndex = -1;
+      if (returnFocus) cityTrigger.focus();
+    }
+
+    function renderSearchResults(items, showEmptyState = false) {
+      currentMatches = items;
+      activeIndex = items.length > 0 ? 0 : -1;
+      searchResults.textContent = "";
+
+      if (items.length === 0) {
+        locationInput.removeAttribute("aria-activedescendant");
+        if (showEmptyState) {
+          const emptyLi = document.createElement("li");
+          emptyLi.className = "search-empty";
+          emptyLi.textContent = "No matching locations";
+          searchResults.appendChild(emptyLi);
+          searchResults.hidden = false;
+          locationInput.setAttribute("aria-expanded", "true");
+        } else {
+          searchResults.hidden = true;
+          locationInput.setAttribute("aria-expanded", "false");
+        }
         return;
       }
 
-      navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const lat = position.coords.latitude;
-          const lon = position.coords.longitude;
+      items.forEach((item, idx) => {
+        const li = document.createElement("li");
+        li.id = `loc-opt-${idx}`;
+        li.className = "search-option";
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", idx === activeIndex ? "true" : "false");
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "search-option-name";
+        nameSpan.textContent = item.name;
+
+        const subSpan = document.createElement("span");
+        subSpan.className = "search-option-sub";
+        subSpan.textContent = item.subtitle;
+
+        li.append(nameSpan, subSpan);
+        li.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          applyLocation(item);
+          closeLocationSearch(true);
+        });
+        searchResults.appendChild(li);
+      });
+
+      searchResults.hidden = false;
+      locationInput.setAttribute("aria-expanded", "true");
+      locationInput.setAttribute("aria-activedescendant", "loc-opt-0");
+    }
+
+    function updateActiveOption(nextIdx) {
+      if (currentMatches.length === 0) return;
+      activeIndex = (nextIdx + currentMatches.length) % currentMatches.length;
+      const options = searchResults.querySelectorAll('[role="option"]');
+      options.forEach((opt, i) => opt.setAttribute("aria-selected", i === activeIndex ? "true" : "false"));
+      locationInput.setAttribute("aria-activedescendant", `loc-opt-${activeIndex}`);
+    }
+
+    cityTrigger.addEventListener("click", () => {
+      if (locationSearchWrap.hidden) openLocationSearch();
+      else closeLocationSearch(true);
+    });
+
+    cancelSearchBtn.addEventListener("click", () => closeLocationSearch(true));
+
+    document.addEventListener("click", (event) => {
+      if (locationSearchWrap.hidden) return;
+      if (locationSearchWrap.contains(event.target) || cityTrigger.contains(event.target)) return;
+      closeLocationSearch(false);
+    });
+
+    locationInput.addEventListener("compositionend", (e) => {
+      lastCompEndAt = e.timeStamp;
+    });
+
+    async function runLocationQuery(query) {
+      if (searchAbort) searchAbort.abort();
+      searchAbort = new AbortController();
+      const matches = await searchLocations(query, searchAbort.signal);
+      renderSearchResults(matches, true);
+      return matches;
+    }
+
+    locationInput.addEventListener("input", () => {
+      clearTimeout(searchDebounce);
+      const query = locationInput.value.trim();
+      if (query.length < 2) {
+        renderSearchResults([], false);
+        return;
+      }
+      searchDebounce = setTimeout(async () => {
+        try {
+          await runLocationQuery(query);
+        } catch (err) {
+          if (err.name !== "AbortError") console.error("Location search error:", err);
+        }
+      }, 220);
+    });
+
+    locationInput.addEventListener("keydown", async (event) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        updateActiveOption(activeIndex + 1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        updateActiveOption(activeIndex - 1);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        closeLocationSearch(true);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        if (event.isComposing || event.keyCode === 229) return;
+        if (lastCompEndAt !== null && Math.abs(event.timeStamp - lastCompEndAt) < 50) return;
+
+        if (activeIndex >= 0 && currentMatches[activeIndex]) {
+          applyLocation(currentMatches[activeIndex]);
+          closeLocationSearch(true);
+          return;
+        }
+        const query = locationInput.value.trim();
+        if (query.length >= 2) {
+          clearTimeout(searchDebounce);
           try {
-            const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}`);
-            if (!res.ok) throw new Error("Nominatim request failed: " + res.status);
-            const geoData = await res.json();
-            const addr = geoData.address || {};
-
-            const detectedCity = addr.city || addr.town || addr.village || addr.municipality || addr.hamlet || addr.suburb || addr.county || "Your Location";
-            const stateAbbr = (addr["ISO3166-2-lvl4"] ? addr["ISO3166-2-lvl4"].split("-")[1] : "") || usStates[addr.state] || addr.state_code || addr.state || "";
-            const country = addr.country_code ? addr.country_code.toUpperCase() : (addr.country === "United States" ? "US" : "");
-
-            const fullCity = stateAbbr ? `${detectedCity}, ${stateAbbr}` : detectedCity;
-            setCityAndLinks(fullCity, lat, lon, country);
+            const matches = await runLocationQuery(query);
+            if (matches.length > 0) {
+              applyLocation(matches[0]);
+              closeLocationSearch(true);
+            }
           } catch (err) {
-            console.error("Nominatim reverse geocoding error:", err);
-            setCityAndLinks("Your Location", lat, lon, "US");
+            if (err.name !== "AbortError") console.error("Immediate location search error:", err);
+          }
+        }
+      }
+    });
+
+    // GPS location trigger
+    locateBtn.addEventListener("click", () => {
+      if (!("geolocation" in navigator)) {
+        setSyncStatus("GPS unavailable", "offline");
+        return;
+      }
+      setSyncStatus("Locating GPS", "loading");
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            const loc = await reverseGeocodeCoords(pos.coords.latitude, pos.coords.longitude);
+            applyLocation(loc);
+          } catch {
+            applyLocation({ name: "Your Location", lat: pos.coords.latitude, lon: pos.coords.longitude, country: "US" });
           }
         },
-        (geoErr) => {
-          console.error("Browser geolocation error or permission denied:", geoErr);
-          alert("Could not get your location. Please check your browser permissions.");
+        () => {
+          setSyncStatus("GPS denied", "offline");
         },
         { enableHighAccuracy: true, timeout: 10000 }
       );
+    });
+
+    // Toggle direct webcal URL disclosure
+    function toggleUrlDisclosure(forceOpen = false) {
+      const shouldOpen = forceOpen || urlBoxContainer.hasAttribute("hidden");
+      if (shouldOpen) {
+        urlBoxContainer.removeAttribute("hidden");
+        sunToggle.setAttribute("aria-expanded", "true");
+        webCalInput.focus();
+        webCalInput.select();
+        webCalInput.scrollLeft = 0;
+      } else {
+        urlBoxContainer.setAttribute("hidden", "");
+        sunToggle.setAttribute("aria-expanded", "false");
+      }
     }
 
-    // Geocode edited city name on blur to update lat/lon
-    citySpan.addEventListener("blur", async () => {
-      const query = citySpan.textContent.trim();
-      if (!query) return;
-      try {
-        const res = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&q=${encodeURIComponent(query)}&limit=1`);
-        if (!res.ok) throw new Error("Nominatim search failed");
-        const results = await res.json();
-        if (results.length > 0) {
-          currentLat = parseFloat(results[0].lat);
-          currentLon = parseFloat(results[0].lon);
-          const addr = results[0].address || {};
-          currentCountry = (addr.country_code || "us").toUpperCase();
-          updateCalendarLinks(query);
-        }
-      } catch (err) {
-        console.error("Geocoding failed:", err);
-      }
-    });
+    sunToggle.addEventListener("click", () => toggleUrlDisclosure(false));
+    showUrlAction.addEventListener("click", () => toggleUrlDisclosure(true));
 
-    citySpan.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        citySpan.blur();
-      }
-    });
-
-    citySpan.addEventListener("input", () => {
-      updateCalendarLinks(citySpan.textContent.trim());
-    });
-
-    // Toggle URL box when clicking the sun icon
-    const sunIcon = document.getElementById("sunIcon");
-    const urlBoxContainer = document.getElementById("urlBoxContainer");
-    if (sunIcon && urlBoxContainer) {
-      sunIcon.addEventListener("click", () => {
-        const isHidden = window.getComputedStyle(urlBoxContainer).display === "none";
-        urlBoxContainer.style.display = isHidden ? "block" : "none";
-        if (isHidden) {
-          const webCalInput = document.getElementById("webCal");
-          if (webCalInput) webCalInput.select();
-        }
+    // Unit radio toggle + customization controls (instant <1ms recompute from cached 14-day payload)
+    unitRadios.forEach((radio) => {
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        state.units = radio.value;
+        syncLinksAndPersistence();
+        refreshPreview();
       });
-    }
+    });
 
-    // Initialize 3-day personal calendar demo immediately and poll live feed
-    renderCalendarDemo([]);
-    pollLiveCalendarData();
+    optPrecip.addEventListener("change", () => {
+      state.includePrecip = optPrecip.checked;
+      syncLinksAndPersistence();
+      refreshPreview();
+    });
 
+    optWind.addEventListener("change", () => {
+      state.includeWind = optWind.checked;
+      syncLinksAndPersistence();
+      refreshPreview();
+    });
 
-    // State bounding boxes for geographic sanity checking (lat min/max, lon min/max)
-    const stateBounds = {
-      "ND": { minLat: 45.9, maxLat: 49.0, minLon: -104.1, maxLon: -96.5 },
-      "MA": { minLat: 41.2, maxLat: 42.9, minLon: -73.5, maxLon: -69.9 },
-      "NH": { minLat: 42.7, maxLat: 45.3, minLon: -72.6, maxLon: -70.7 },
-      "VT": { minLat: 42.7, maxLat: 45.0, minLon: -73.4, maxLon: -71.5 },
-      "ME": { minLat: 43.0, maxLat: 47.5, minLon: -71.1, maxLon: -66.9 },
-      "RI": { minLat: 41.1, maxLat: 42.0, minLon: -71.9, maxLon: -71.1 },
-      "CT": { minLat: 40.9, maxLat: 42.1, minLon: -73.7, maxLon: -71.8 }
-    };
+    optSun.addEventListener("change", () => {
+      state.includeSun = optSun.checked;
+      syncLinksAndPersistence();
+      refreshPreview();
+    });
 
-    function isStateCoordinateMismatch(stateAbbr, lat, lon) {
-      if (!stateAbbr || !stateBounds[stateAbbr]) return false;
-      const b = stateBounds[stateAbbr];
-      return (lat < b.minLat || lat > b.maxLat || lon < b.minLon || lon > b.maxLon);
-    }
+    optNow.addEventListener("change", () => {
+      state.includeNow = optNow.checked;
+      syncLinksAndPersistence();
+      refreshPreview();
+    });
 
-    // Fallback to browser geolocation when IP providers fail or are rejected
-    function fallbackToBrowserGeolocation() {
-      if (!("geolocation" in navigator)) {
-        setCityAndLinks("Your Location", 0, 0, "US");
+    optUv.addEventListener("change", () => {
+      state.minUV = optUv.value;
+      syncLinksAndPersistence();
+      refreshPreview();
+    });
+
+    optSample.addEventListener("change", () => {
+      state.showSample = optSample.checked;
+      syncLinksAndPersistence();
+      renderAppleCalendar();
+    });
+
+    // Startup: 1) URL query params -> 2) localStorage -> 3) IP consensus detection
+    renderAppleCalendar();
+
+    async function init() {
+      const urlParams = new URLSearchParams(location.search);
+      const qLat = Number.parseFloat(urlParams.get("lat"));
+      const qLon = Number.parseFloat(urlParams.get("lon"));
+      const qLoc = urlParams.get("loc");
+      const qUnits = urlParams.get("units")?.toUpperCase();
+
+      if (Number.isFinite(qLat) && Number.isFinite(qLon)) {
+        if (qUnits === "C" || qUnits === "F") {
+          state.units = qUnits;
+          unitRadios.forEach((r) => { r.checked = r.value === state.units; });
+        }
+        applyLocation({ name: qLoc || `${qLat.toFixed(2)}, ${qLon.toFixed(2)}`, lat: qLat, lon: qLon, country: qUnits === "C" ? "INTL" : "US" });
         return;
       }
 
-      navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const lat = position.coords.latitude;
-          const lon = position.coords.longitude;
-          try {
-            const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}`);
-            if (!res.ok) throw new Error("Nominatim reverse geocoding failed");
-            const geoData = await res.json();
-            const addr = geoData.address || {};
-            const detectedCity = addr.city || addr.town || addr.village || addr.municipality || addr.hamlet || addr.suburb || addr.county || "Your Location";
-            const stateAbbr = (addr["ISO3166-2-lvl4"] ? addr["ISO3166-2-lvl4"].split("-")[1] : "") || usStates[addr.state] || addr.state_code || addr.state || "";
-            const country = addr.country_code ? addr.country_code.toUpperCase() : "US";
-            const fullCity = stateAbbr ? `${detectedCity}, ${stateAbbr}` : detectedCity;
-            setCityAndLinks(fullCity, lat, lon, country);
-          } catch (err) {
-            console.error("Reverse geocoding error:", err);
-            setCityAndLinks("Your Location", lat, lon, "US");
-          }
-        },
-        (err) => {
-          console.warn("Browser geolocation denied/failed:", err);
-          setCityAndLinks("Your Location", 0, 0, "US");
-        },
-        { timeout: 8000 }
-      );
+      const saved = loadSavedState(STORAGE_KEY) || loadSavedState("sunblock_prefs_v1");
+      if (saved && Number.isFinite(saved.lat) && Number.isFinite(saved.lon) && saved.name) {
+        state.units = saved.units === "C" ? "C" : "F";
+        state.minUV = ["1", "3", "6", "off"].includes(String(saved.minUV)) ? String(saved.minUV) : "3";
+        state.includePrecip = saved.includePrecip !== false;
+        state.includeWind = Boolean(saved.includeWind);
+        state.includeSun = Boolean(saved.includeSun);
+        state.includeNow = saved.includeNow !== false;
+        state.showSample = saved.showSample !== false;
+
+        unitRadios.forEach((r) => { r.checked = r.value === state.units; });
+        optUv.value = state.minUV;
+        optPrecip.checked = state.includePrecip;
+        optWind.checked = state.includeWind;
+        optSun.checked = state.includeSun;
+        optNow.checked = state.includeNow;
+        optSample.checked = state.showSample;
+        applyLocation(saved);
+        return;
+      }
+
+      try {
+        const detected = await detectIpLocation();
+        applyLocation(detected, { autoUnit: true });
+      } catch (err) {
+        console.warn("IP geolocation failed, using default:", err);
+        applyLocation({ name: "Beverly, MA", lat: 42.56, lon: -70.88, country: "US" });
+      }
     }
 
-    // Determine initial city & coordinates by coalescing 3 IP geolocation providers
-    // with independent verification & coordinate sanity checking (Fixes #6 & #7)
-    async function determineInitialLocation() {
-      const providers = [
-        async () => {
-          const res = await fetch("https://hackmyip.com/api/ip");
-          if (!res.ok) throw new Error("HackMyIP failed: " + res.status);
-          const data = await res.json();
-          const loc = data?.data?.location;
-          if (!loc || typeof loc.latitude === "undefined") throw new Error("HackMyIP missing location data");
-          return {
-            name: "HackMyIP",
-            lat: parseFloat(loc.latitude),
-            lon: parseFloat(loc.longitude),
-            city: loc.city || "",
-            region: loc.region || "",
-            country: (loc.country || "US").toUpperCase()
-          };
-        },
-        async () => {
-          const res = await fetch("https://get.geojs.io/v1/ip/geo.json");
-          if (!res.ok) throw new Error("GeoJS failed: " + res.status);
-          const data = await res.json();
-          if (!data || typeof data.latitude === "undefined") throw new Error("GeoJS missing location data");
-          return {
-            name: "GeoJS",
-            lat: parseFloat(data.latitude),
-            lon: parseFloat(data.longitude),
-            city: data.city || "",
-            region: data.region || "",
-            country: (data.country_code || (data.country === "United States" ? "US" : "US")).toUpperCase()
-          };
-        },
-        async () => {
-          const res = await fetch("https://ipwho.is/");
-          if (!res.ok) throw new Error("ipwho.is failed: " + res.status);
-          const data = await res.json();
-          if (!data?.success || typeof data.latitude === "undefined") throw new Error("ipwho.is failed or missing location data");
-          return {
-            name: "ipwho.is",
-            lat: parseFloat(data.latitude),
-            lon: parseFloat(data.longitude),
-            city: data.city || "",
-            region: data.region || "",
-            region_code: data.region_code || "",
-            country: (data.country_code || (data.country === "United States" ? "US" : "US")).toUpperCase()
-          };
-        }
-      ];
-
-      const settled = await Promise.allSettled(providers.map(p => p()));
-      const valid = settled
-        .filter(s => s.status === "fulfilled" && !isNaN(s.value.lat) && !isNaN(s.value.lon))
-        .map(s => s.value);
-
-      if (valid.length === 0) {
-        throw new Error("All IP geolocation providers failed");
-      }
-
-      // Average coordinates across valid providers
-      let avgLat = valid.reduce((sum, item) => sum + item.lat, 0) / valid.length;
-      let avgLon = valid.reduce((sum, item) => sum + item.lon, 0) / valid.length;
-
-      // Select candidate metadata
-      const best = valid.find(item => item.city && item.region) || valid.find(item => item.city) || valid[0];
-      let city = best.city || "Your Location";
-      let country = best.country || "US";
-      let stateAbbr = "";
-      if (country === "US") {
-        stateAbbr = best.region_code || usStates[best.region] || best.region || "";
-      }
-
-      // Independent Sanity Check (Issue #6 / #7):
-      // 1. Check if city or region matches generic "New England" or matches ND when coordinates are in the East
-      const isGenericNewEngland = city.toLowerCase().includes("new england") || (best.region && best.region.toLowerCase().includes("new england"));
-      const isNorthDakotaMismatch = (stateAbbr === "ND" || city.toLowerCase() === "new england") && avgLon > -85;
-      const isCoordMismatch = isStateCoordinateMismatch(stateAbbr, avgLat, avgLon);
-
-      if (isGenericNewEngland || isNorthDakotaMismatch || isCoordMismatch) {
-        console.warn(`Location sanity check triggered (city: "${city}", state: "${stateAbbr}", coords: ${avgLat.toFixed(2)}, ${avgLon.toFixed(2)}). Verifying via reverse geocode...`);
-        try {
-          const verifyRes = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${avgLat}&lon=${avgLon}`);
-          if (verifyRes.ok) {
-            const verifyData = await verifyRes.json();
-            const addr = verifyData.address || {};
-            const verifiedCity = addr.city || addr.town || addr.village || addr.municipality || addr.hamlet || addr.suburb || addr.county;
-            const verifiedState = (addr["ISO3166-2-lvl4"] ? addr["ISO3166-2-lvl4"].split("-")[1] : "") || usStates[addr.state] || addr.state_code || addr.state || "";
-            if (verifiedCity && !verifiedCity.toLowerCase().includes("new england")) {
-              city = verifiedCity;
-              stateAbbr = verifiedState;
-              country = addr.country_code ? addr.country_code.toUpperCase() : country;
-            }
-          }
-        } catch (verifyErr) {
-          console.error("Independent verification lookup failed:", verifyErr);
-        }
-      }
-
-      const fullCity = stateAbbr ? `${city}, ${stateAbbr}` : city;
-      setCityAndLinks(fullCity, avgLat, avgLon, country);
-    }
-
-    determineInitialLocation().catch(error => {
-      console.warn("IP geolocation providers failed, falling back to browser geolocation:", error);
-      fallbackToBrowserGeolocation();
-    });
+    init();
   </script>
 </body>
 

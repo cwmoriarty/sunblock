@@ -1,0 +1,947 @@
+// Shared client utilities for Sunblock Weather and Sunblock Tide.
+// Zero dependencies, cached via Firebase Hosting headers.
+
+export const US_STATES = {
+  Alabama: "AL", Alaska: "AK", Arizona: "AZ", Arkansas: "AR", California: "CA",
+  Colorado: "CO", Connecticut: "CT", Delaware: "DE", Florida: "FL", Georgia: "GA",
+  Hawaii: "HI", Idaho: "ID", Illinois: "IL", Indiana: "IN", Iowa: "IA",
+  Kansas: "KS", Kentucky: "KY", Louisiana: "LA", Maine: "ME", Maryland: "MD",
+  Massachusetts: "MA", Michigan: "MI", Minnesota: "MN", Mississippi: "MS", Missouri: "MO",
+  Montana: "MT", Nebraska: "NE", Nevada: "NV", "New Hampshire": "NH", "New Jersey": "NJ",
+  "New Mexico": "NM", "New York": "NY", "North Carolina": "NC", "North Dakota": "ND", Ohio: "OH",
+  Oklahoma: "OK", Oregon: "OR", Pennsylvania: "PA", "Rhode Island": "RI", "South Carolina": "SC",
+  "South Dakota": "SD", Tennessee: "TN", Texas: "TX", Utah: "UT", Vermont: "VT",
+  Virginia: "VA", Washington: "WA", "West Virginia": "WV", Wisconsin: "WI", Wyoming: "WY",
+  "District of Columbia": "DC"
+};
+
+const STATE_BOUNDS = {
+  ND: { minLat: 45.9, maxLat: 49.0, minLon: -104.1, maxLon: -96.5 },
+  MA: { minLat: 41.2, maxLat: 42.9, minLon: -73.5, maxLon: -69.9 },
+  NH: { minLat: 42.7, maxLat: 45.3, minLon: -72.6, maxLon: -70.7 },
+  VT: { minLat: 42.7, maxLat: 45.0, minLon: -73.4, maxLon: -71.5 },
+  ME: { minLat: 43.0, maxLat: 47.5, minLon: -71.1, maxLon: -66.9 },
+  RI: { minLat: 41.1, maxLat: 42.0, minLon: -71.9, maxLon: -71.1 },
+  CT: { minLat: 40.9, maxLat: 42.1, minLon: -73.7, maxLon: -71.8 }
+};
+
+export const WMO_INFO = {
+  0: { emoji: "☀️", label: "Clear sky" },
+  1: { emoji: "🌤️", label: "Mainly clear" },
+  2: { emoji: "⛅", label: "Partly cloudy" },
+  3: { emoji: "☁️", label: "Overcast" },
+  45: { emoji: "🌫️", label: "Fog" },
+  48: { emoji: "🌫️", label: "Rime fog" },
+  51: { emoji: "🌧️", label: "Light drizzle" },
+  53: { emoji: "🌧️", label: "Drizzle" },
+  55: { emoji: "🌧️", label: "Dense drizzle" },
+  56: { emoji: "🌧️", label: "Freezing drizzle" },
+  57: { emoji: "🌧️", label: "Heavy freezing drizzle" },
+  61: { emoji: "☔", label: "Light rain" },
+  63: { emoji: "☔", label: "Rain" },
+  65: { emoji: "☔", label: "Heavy rain" },
+  66: { emoji: "🌧️", label: "Freezing rain" },
+  67: { emoji: "🌧️", label: "Heavy freezing rain" },
+  71: { emoji: "❄️", label: "Light snow" },
+  73: { emoji: "❄️", label: "Snow" },
+  75: { emoji: "❄️", label: "Heavy snow" },
+  77: { emoji: "❄️", label: "Snow grains" },
+  80: { emoji: "☔", label: "Light showers" },
+  81: { emoji: "☔", label: "Rain showers" },
+  82: { emoji: "🌧️", label: "Heavy showers" },
+  85: { emoji: "❄️", label: "Snow showers" },
+  86: { emoji: "❄️", label: "Heavy snow showers" },
+  95: { emoji: "⛈️", label: "Thunderstorm" },
+  96: { emoji: "⛈️", label: "Thunderstorm with hail" },
+  99: { emoji: "⛈️", label: "Severe thunderstorm" }
+};
+
+export function earthDistanceKm(lat1, lon1, lat2, lon2) {
+  const toRad = (deg) => deg * (Math.PI / 180);
+  const R = 6371;
+  const x = toRad(lon2 - lon1) * Math.cos(toRad((lat1 + lat2) / 2));
+  const y = toRad(lat2 - lat1);
+  return Math.sqrt(x * x + y * y) * R;
+}
+
+export function median(nums) {
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+export function selectConsensusCluster(valid) {
+  const precise = valid.filter((v) => !(v.accuracy > 500));
+  const pool = precise.length > 0 ? precise : valid;
+  if (pool.length <= 1) return pool;
+  if (pool.length === 2) {
+    return earthDistanceKm(pool[0].lat, pool[0].lon, pool[1].lat, pool[1].lon) <= 250 ? pool : [pool[0]];
+  }
+  const medLat = median(pool.map((v) => v.lat));
+  const medLon = median(pool.map((v) => v.lon));
+  const inliers = pool.filter((v) => earthDistanceKm(v.lat, v.lon, medLat, medLon) <= 250);
+  if (inliers.length > 0) return inliers;
+
+  let bestCluster = [pool[0]];
+  for (const candidate of pool) {
+    const neighbors = pool.filter((v) => earthDistanceKm(v.lat, v.lon, candidate.lat, candidate.lon) <= 250);
+    if (neighbors.length > bestCluster.length) bestCluster = neighbors;
+  }
+  return bestCluster;
+}
+
+function fetchWithTimeout(url, timeoutMs = 3000, externalSignal) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+  }
+  return fetch(url, { signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
+export function formatRegionCode(region, regionCode, country) {
+  if ((country || "").toUpperCase() === "US") {
+    return regionCode || US_STATES[region] || region || "";
+  }
+  return regionCode || region || "";
+}
+
+function isStateCoordinateMismatch(stateAbbr, lat, lon) {
+  if (!stateAbbr || !STATE_BOUNDS[stateAbbr]) return false;
+  const b = STATE_BOUNDS[stateAbbr];
+  return lat < b.minLat || lat > b.maxLat || lon < b.minLon || lon > b.maxLon;
+}
+
+export async function reverseGeocodeCoords(lat, lon) {
+  const res = await fetchWithTimeout(
+    `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}`,
+    5000
+  );
+  if (!res.ok) throw new Error(`Nominatim reverse failed: ${res.status}`);
+  const geoData = await res.json();
+  const addr = geoData.address || {};
+  const city = addr.city || addr.town || addr.village || addr.municipality || addr.hamlet || addr.suburb || addr.county || "Your Location";
+  const country = addr.country_code ? addr.country_code.toUpperCase() : (addr.country === "United States" ? "US" : "US");
+  const isoState = addr["ISO3166-2-lvl4"] ? addr["ISO3166-2-lvl4"].split("-")[1] : "";
+  const stateAbbr = formatRegionCode(addr.state, isoState || addr.state_code, country);
+  const label = stateAbbr ? `${city}, ${stateAbbr}` : city;
+  return { name: label, lat, lon, country };
+}
+
+export async function detectIpLocation() {
+  const providers = [
+    async () => {
+      const res = await fetchWithTimeout("https://ipinfo.io/json", 2500);
+      if (!res.ok) throw new Error("ipinfo.io failed");
+      const data = await res.json();
+      const [latStr, lonStr] = (data?.loc || "").split(",");
+      return {
+        lat: Number.parseFloat(latStr),
+        lon: Number.parseFloat(lonStr),
+        city: data?.city || "",
+        region: data?.region || "",
+        country: (data?.country || "US").toUpperCase()
+      };
+    },
+    async () => {
+      const res = await fetchWithTimeout("https://hackmyip.com/api/ip", 2500);
+      if (!res.ok) throw new Error("HackMyIP failed");
+      const data = await res.json();
+      const loc = data?.data?.location;
+      return {
+        lat: Number.parseFloat(loc?.latitude),
+        lon: Number.parseFloat(loc?.longitude),
+        city: loc?.city || "",
+        region: loc?.region || "",
+        country: (loc?.country || "US").toUpperCase()
+      };
+    },
+    async () => {
+      const res = await fetchWithTimeout("https://ipwho.is/", 2500);
+      if (!res.ok) throw new Error("ipwho.is failed");
+      const data = await res.json();
+      if (!data?.success) throw new Error("ipwho.is unsuccessful");
+      return {
+        lat: Number.parseFloat(data.latitude),
+        lon: Number.parseFloat(data.longitude),
+        city: data.city || "",
+        region: data.region || "",
+        region_code: data.region_code || "",
+        country: (data.country_code || "US").toUpperCase()
+      };
+    },
+    async () => {
+      const res = await fetchWithTimeout("https://get.geojs.io/v1/ip/geo.json", 2500);
+      if (!res.ok) throw new Error("GeoJS failed");
+      const data = await res.json();
+      return {
+        lat: Number.parseFloat(data?.latitude),
+        lon: Number.parseFloat(data?.longitude),
+        city: data?.city || "",
+        region: data?.region || "",
+        accuracy: typeof data?.accuracy === "number" ? data.accuracy : undefined,
+        country: (data?.country_code || "US").toUpperCase()
+      };
+    }
+  ];
+
+  const settled = await Promise.allSettled(providers.map((p) => p()));
+  const valid = settled
+    .filter((s) => s.status === "fulfilled" && Number.isFinite(s.value.lat) && Number.isFinite(s.value.lon))
+    .map((s) => s.value);
+
+  if (valid.length === 0) {
+    throw new Error("All IP geolocation providers failed");
+  }
+
+  const cluster = selectConsensusCluster(valid);
+  const avgLat = cluster.reduce((sum, item) => sum + item.lat, 0) / cluster.length;
+  const avgLon = cluster.reduce((sum, item) => sum + item.lon, 0) / cluster.length;
+  const best = cluster.find((item) => item.city && item.region) || cluster.find((item) => item.city) || cluster[0];
+
+  const city = best.city || "Your Location";
+  const country = best.country || "US";
+  const stateAbbr = formatRegionCode(best.region, best.region_code, country);
+
+  const isGenericNewEngland = city.toLowerCase().includes("new england") || (best.region || "").toLowerCase().includes("new england");
+  const isNorthDakotaMismatch = (stateAbbr === "ND" || city.toLowerCase() === "new england") && avgLon > -85;
+  const isCoordMismatch = isStateCoordinateMismatch(stateAbbr, avgLat, avgLon);
+
+  if (isGenericNewEngland || isNorthDakotaMismatch || isCoordMismatch) {
+    try {
+      const verified = await reverseGeocodeCoords(avgLat, avgLon);
+      if (verified.name && !verified.name.toLowerCase().includes("new england")) {
+        return verified;
+      }
+    } catch {
+      // Keep consensus metadata
+    }
+  }
+
+  return {
+    name: stateAbbr ? `${city}, ${stateAbbr}` : city,
+    lat: avgLat,
+    lon: avgLon,
+    country
+  };
+}
+
+// Fast location search via Open-Meteo Geocoding API (+ Zippopotam for 5-digit US ZIP codes).
+export async function searchLocations(query, signal) {
+  const trimmed = (query || "").trim();
+  if (trimmed.length < 2) return [];
+
+  if (/^\d{5}$/.test(trimmed)) {
+    try {
+      const zipRes = await fetchWithTimeout(`https://api.zippopotam.us/us/${trimmed}`, 4000, signal);
+      if (zipRes.ok) {
+        const zipData = await zipRes.json();
+        return (zipData.places || []).map((place) => {
+          const state = place["state abbreviation"] || US_STATES[place.state] || place.state || "";
+          const name = state ? `${place["place name"]}, ${state}` : place["place name"];
+          return {
+            name,
+            subtitle: `ZIP ${trimmed} · United States`,
+            lat: Number.parseFloat(place.latitude),
+            lon: Number.parseFloat(place.longitude),
+            country: "US"
+          };
+        }).filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+      }
+    } catch (err) {
+      if (err.name === "AbortError") throw err;
+    }
+  }
+
+  const omUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=6&language=en&format=json`;
+  const res = await fetchWithTimeout(omUrl, 4000, signal);
+  if (!res.ok) throw new Error(`Geocoding failed: ${res.status}`);
+  const data = await res.json();
+  return (data.results || []).map((item) => {
+    const country = (item.country_code || "US").toUpperCase();
+    const stateAbbr = formatRegionCode(item.admin1, "", country);
+    const shortName = stateAbbr && country === "US"
+      ? `${item.name}, ${stateAbbr}`
+      : (item.admin1 && item.admin1 !== item.name ? `${item.name}, ${item.admin1}` : `${item.name}, ${country}`);
+    const subParts = [item.admin2, item.admin1, item.country].filter((p) => p && p !== item.name);
+    return {
+      name: shortName,
+      subtitle: subParts.join(", "),
+      lat: Number(item.latitude),
+      lon: Number(item.longitude),
+      country
+    };
+  }).filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+}
+
+export function formatClockFromIso(isoStr) {
+  if (typeof isoStr !== "string") return "";
+  const match = isoStr.match(/[T ](\d{2}):(\d{2})/);
+  if (!match) return "";
+  const h24 = parseInt(match[1], 10);
+  const m = match[2];
+  return `${h24 % 12 || 12}:${m} ${h24 >= 12 ? "PM" : "AM"}`;
+}
+
+export function parseLocalDateKey(dateKey) {
+  if (typeof dateKey !== "string") return null;
+  const m = dateKey.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+export function formatLocalDateKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+export function addDaysToDateKey(dateKey, offsetDays) {
+  const d = parseLocalDateKey(dateKey);
+  if (!d) return dateKey;
+  d.setDate(d.getDate() + offsetDays);
+  return formatLocalDateKey(d);
+}
+
+export function getCurrentTimeInTimezone(timeZone) {
+  const now = new Date();
+  if (timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false
+      }).formatToParts(now);
+      const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+      const h = Number(map.hour) % 24;
+      const min = Number(map.minute);
+      if (map.year && map.month && map.day && Number.isFinite(h) && Number.isFinite(min)) {
+        return {
+          dateKey: `${map.year}-${map.month}-${map.day}`,
+          hour: h,
+          minute: min
+        };
+      }
+    } catch {
+      // Invalid timezone name: fall back to local clock
+    }
+  }
+  return {
+    dateKey: formatLocalDateKey(now),
+    hour: now.getHours(),
+    minute: now.getMinutes()
+  };
+}
+
+export function noaaStationToTimeZone(state, timezonecorr) {
+  const st = String(state ?? "").trim().toUpperCase();
+  const offset = Number(timezonecorr);
+  if (st === "HI" || offset === -10) return "Pacific/Honolulu";
+  if (st === "AK" || offset === -9) return "America/Anchorage";
+  if (st === "AZ") return "America/Phoenix";
+  if (st === "PR" || st === "VI" || offset === -4) return "America/Puerto_Rico";
+  if (st === "GU" || st === "MP" || offset === 10) return "Pacific/Guam";
+  if (st === "AS" || offset === -11) return "Pacific/Pago_Pago";
+  if (offset === -8 || st === "CA" || st === "OR" || st === "WA") return "America/Los_Angeles";
+  if (offset === -7) return "America/Denver";
+  if (offset === -6 || st === "TX" || st === "LA" || st === "MS" || st === "AL") return "America/Chicago";
+  return "America/New_York";
+}
+
+export function buildOutlookSubscribeUrl(httpsFeedUrl, calendarName) {
+  const qs = new URLSearchParams({
+    url: httpsFeedUrl,
+    name: calendarName
+  });
+  return `https://outlook.live.com/calendar/0/addfromweb?${qs.toString()}`;
+}
+
+// DST-safe 14-day weather model builder matching functions/sunblock.js
+export function buildClientWeatherModel(forecastData, options = {}) {
+  const {
+    minUV = 3,
+    includeNow = true,
+    includePrecip = true,
+    includeWind = false,
+    includeSun = false,
+    maxDays = 14
+  } = options;
+
+  const tempUnit = forecastData.current_units?.temperature_2m || "°F";
+  const rawWindUnit = forecastData.current_units?.wind_speed_10m || "mph";
+  const windUnit = rawWindUnit === "mp/h" ? "mph" : rawWindUnit;
+  const precipUnit = forecastData.hourly_units?.precipitation || "in";
+  const windThreshold = windUnit === "km/h" ? 32 : 20;
+  const hourly = forecastData.hourly || {};
+  const daily = forecastData.daily || {};
+  const events = [];
+  const dailySummary = [];
+
+  if (includeNow && forecastData.current?.time) {
+    const curTemp = Math.round(forecastData.current.temperature_2m);
+    const code = forecastData.current.weather_code;
+    const info = WMO_INFO[code] || { emoji: "", label: "Current" };
+    const feels = Number.isFinite(forecastData.current.apparent_temperature) ? Math.round(forecastData.current.apparent_temperature) : null;
+    const wind = Number.isFinite(forecastData.current.wind_speed_10m) ? Math.round(forecastData.current.wind_speed_10m) : null;
+    const parts = [info.label];
+    if (feels !== null) parts.push(`Feels like ${feels}${tempUnit}`);
+    if (wind !== null) parts.push(`Wind ${wind} ${windUnit}`);
+
+    events.push({
+      kind: "now",
+      isoStart: forecastData.current.time,
+      summary: `Now ${curTemp}${tempUnit} ${info.emoji}`.trim(),
+      description: parts.join(" · "),
+      temp: curTemp,
+      feelsLike: feels,
+      wind,
+      windUnit,
+      unit: tempUnit,
+      condition: info.label
+    });
+  }
+
+  const buckets = new Map();
+  const times = hourly.time || [];
+  for (let i = 0; i < times.length; i++) {
+    const t = times[i];
+    if (typeof t !== "string" || t.length < 10) continue;
+    const dKey = t.slice(0, 10);
+    let arr = buckets.get(dKey);
+    if (!arr) {
+      arr = [];
+      buckets.set(dKey, arr);
+    }
+    arr.push(i);
+  }
+
+  const dailyIndexByDate = new Map();
+  if (Array.isArray(daily.time)) {
+    daily.time.forEach((dStr, idx) => dailyIndexByDate.set(dStr, idx));
+  }
+
+  const dateKeys = Array.from(buckets.keys()).slice(0, maxDays);
+
+  for (let dayPos = 0; dayPos < dateKeys.length; dayPos++) {
+    const dateIso = dateKeys[dayPos];
+    const indices = buckets.get(dateIso);
+    const dIdx = dailyIndexByDate.has(dateIso) ? dailyIndexByDate.get(dateIso) : dayPos;
+
+    let maxTemp = -Infinity;
+    let warmestIdx = indices[0];
+    let minTemp = Infinity;
+    let coldestIdx = indices[0];
+    let foundDaytime = false;
+    let peakPrecipProb = 0;
+    let peakPrecipAmt = 0;
+    let peakPrecipIdx = -1;
+    let peakWindSpeed = 0;
+    let peakWindIdx = -1;
+
+    for (const i of indices) {
+      const temp = hourly.temperature_2m?.[i];
+      if (Number(hourly.is_day?.[i]) === 1 && Number.isFinite(temp)) {
+        foundDaytime = true;
+        if (temp > maxTemp) { maxTemp = temp; warmestIdx = i; }
+        if (temp < minTemp) { minTemp = temp; coldestIdx = i; }
+
+        const pProb = Number(hourly.precipitation_probability?.[i] ?? 0);
+        const pAmt = Number(hourly.precipitation?.[i] ?? 0);
+        if (pProb >= 45 && pAmt > 0 && (pProb > peakPrecipProb || (pProb === peakPrecipProb && pAmt > peakPrecipAmt))) {
+          peakPrecipProb = pProb;
+          peakPrecipAmt = pAmt;
+          peakPrecipIdx = i;
+        }
+
+        const wSpd = Number(hourly.wind_speed_10m?.[i] ?? 0);
+        if (wSpd >= windThreshold && wSpd > peakWindSpeed) {
+          peakWindSpeed = wSpd;
+          peakWindIdx = i;
+        }
+      }
+    }
+
+    const sunriseIso = daily.sunrise?.[dIdx];
+    const sunsetIso = daily.sunset?.[dIdx];
+    const sunrise = formatClockFromIso(sunriseIso);
+    const sunset = formatClockFromIso(sunsetIso);
+
+    dailySummary.push({
+      date: dateIso,
+      high: foundDaytime ? Math.round(maxTemp) : null,
+      low: foundDaytime ? Math.round(minTemp) : null,
+      sunrise,
+      sunset,
+      precipProbMax: Math.round(Number(daily.precipitation_probability_max?.[dIdx] ?? 0))
+    });
+
+    if (!foundDaytime) continue;
+
+    const warmCode = hourly.weather_code?.[warmestIdx];
+    const warmInfo = WMO_INFO[warmCode] || { emoji: "", label: "Forecast" };
+    const warmUv = Math.round(Number(hourly.uv_index?.[warmestIdx] ?? 0));
+    const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx]) ? Math.round(hourly.apparent_temperature[warmestIdx]) : null;
+    const warmWind = Number.isFinite(hourly.wind_speed_10m?.[warmestIdx]) ? Math.round(hourly.wind_speed_10m[warmestIdx]) : null;
+    const warmDesc = [`Daytime high · ${warmInfo.label}`];
+    if (warmFeels !== null) warmDesc.push(`Feels like ${warmFeels}${tempUnit}`);
+    if (warmUv > 0) warmDesc.push(`UV index ${warmUv}`);
+    if (warmWind !== null) warmDesc.push(`Wind ${warmWind} ${windUnit}`);
+    if (sunrise && sunset) warmDesc.push(`Sun ${sunrise} – ${sunset}`);
+
+    const uvSuffix = warmUv >= minUV ? ` · UV ${warmUv}` : "";
+    events.push({
+      kind: "warm",
+      isoStart: times[warmestIdx],
+      summary: `↑ ${Math.round(maxTemp)}${tempUnit} ${warmInfo.emoji}${uvSuffix}`.replace(/\s+/g, " ").trim(),
+      description: warmDesc.join(" · "),
+      temp: Math.round(maxTemp),
+      uv: warmUv,
+      unit: tempUnit,
+      condition: warmInfo.label,
+      sunrise,
+      sunset
+    });
+
+    if (coldestIdx !== warmestIdx) {
+      const coldCode = hourly.weather_code?.[coldestIdx];
+      const coldInfo = WMO_INFO[coldCode] || { emoji: "", label: "Forecast" };
+      const coldFeels = Number.isFinite(hourly.apparent_temperature?.[coldestIdx]) ? Math.round(hourly.apparent_temperature[coldestIdx]) : null;
+      const coldWind = Number.isFinite(hourly.wind_speed_10m?.[coldestIdx]) ? Math.round(hourly.wind_speed_10m[coldestIdx]) : null;
+      const coldDesc = [`Daytime low · ${coldInfo.label}`];
+      if (coldFeels !== null) coldDesc.push(`Feels like ${coldFeels}${tempUnit}`);
+      if (coldWind !== null) coldDesc.push(`Wind ${coldWind} ${windUnit}`);
+      if (sunrise && sunset) coldDesc.push(`Sun ${sunrise} – ${sunset}`);
+
+      events.push({
+        kind: "cold",
+        isoStart: times[coldestIdx],
+        summary: `↓ ${Math.round(minTemp)}${tempUnit} ${coldInfo.emoji}`.replace(/\s+/g, " ").trim(),
+        description: coldDesc.join(" · "),
+        temp: Math.round(minTemp),
+        unit: tempUnit,
+        condition: coldInfo.label,
+        sunrise,
+        sunset
+      });
+    }
+
+    if (includePrecip && peakPrecipIdx >= 0) {
+      const pCode = hourly.weather_code?.[peakPrecipIdx];
+      const pInfo = WMO_INFO[pCode] || { emoji: "☔", label: "Precipitation" };
+      events.push({
+        kind: "precip",
+        isoStart: times[peakPrecipIdx],
+        summary: `${pInfo.emoji || "☔"} ${Math.round(peakPrecipProb)}% ${pInfo.label}`.trim(),
+        description: `${pInfo.label} (${Math.round(peakPrecipProb)}% chance) · Peak ${peakPrecipAmt.toFixed(2)} ${precipUnit}/hr`,
+        precipProb: Math.round(peakPrecipProb),
+        condition: pInfo.label
+      });
+    }
+
+    if (includeWind && peakWindIdx >= 0) {
+      const roundedWind = Math.round(peakWindSpeed);
+      events.push({
+        kind: "wind",
+        isoStart: times[peakWindIdx],
+        summary: `💨 ${roundedWind} ${windUnit} Wind`,
+        description: `Peak daytime wind ${roundedWind} ${windUnit}`,
+        wind: roundedWind,
+        windUnit,
+        condition: "Windy"
+      });
+    }
+
+    if (includeSun && sunsetIso && sunset) {
+      events.push({
+        kind: "sun",
+        isoStart: sunsetIso,
+        summary: `🌅 Sunset ${sunset}`,
+        description: sunrise ? `Sunrise ${sunrise} · Sunset ${sunset}` : `Sunset ${sunset}`,
+        sunrise,
+        sunset,
+        condition: "Sunset"
+      });
+    }
+  }
+
+  return {
+    timezone: forecastData.timezone || "UTC",
+    tempUnit,
+    windUnit,
+    dailySummary,
+    events
+  };
+}
+
+// Cache raw 14-day Open-Meteo payloads so toggling UI options recomputes in <1ms with zero network requests.
+const rawWeatherCache = new Map();
+
+export async function fetchWeatherPreview(params, signal) {
+  const {
+    lat,
+    lon,
+    units,
+    minUV = 3,
+    includeNow = true,
+    includePrecip = true,
+    includeWind = false,
+    includeSun = false
+  } = params;
+
+  const rawKey = `${lat.toFixed(2)},${lon.toFixed(2)},${units}`;
+  const cached = rawWeatherCache.get(rawKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      model: buildClientWeatherModel(cached.data, { minUV, includeNow, includePrecip, includeWind, includeSun, maxDays: 14 }),
+      source: "cache"
+    };
+  }
+
+  const unitParams = units === "C"
+    ? "&wind_speed_unit=kmh&precipitation_unit=mm"
+    : "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch";
+  const omUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}&forecast_days=14&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m&daily=sunrise,sunset,precipitation_sum,precipitation_probability_max&timezone=auto${unitParams}`;
+  const res = await fetchWithTimeout(omUrl, 6500, signal);
+  if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
+  const data = await res.json();
+  rawWeatherCache.set(rawKey, { data, expiresAt: Date.now() + 10 * 60 * 1000 });
+
+  const model = buildClientWeatherModel(data, {
+    minUV,
+    includeNow,
+    includePrecip,
+    includeWind,
+    includeSun,
+    maxDays: 14
+  });
+  return { model, source: "open-meteo" };
+}
+
+// NOAA Tide Stations & Predictions helpers (compact 7-day localStorage cache eliminates repeated 1.4 MB downloads).
+const STATIONS_LS_KEY = "sunblock_noaa_stations_v2";
+const STATIONS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+let noaaStationsCache = null;
+let noaaStationsPromise = null;
+
+function hydrateCompactStations(tuples) {
+  return tuples.map(([id, name, state, lat, lon, tzCorr]) => ({
+    id,
+    name,
+    state,
+    lat,
+    lon,
+    tz: noaaStationToTimeZone(state, tzCorr)
+  }));
+}
+
+export async function fetchNoaaTideStations(signal) {
+  if (noaaStationsCache) return noaaStationsCache;
+
+  const saved = loadSavedState(STATIONS_LS_KEY);
+  if (saved && saved.expiresAt > Date.now() && Array.isArray(saved.t) && saved.t.length > 100) {
+    noaaStationsCache = hydrateCompactStations(saved.t);
+    return noaaStationsCache;
+  }
+
+  if (!noaaStationsPromise) {
+    noaaStationsPromise = fetchWithTimeout(
+      "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json?type=tidepredictions",
+      10000,
+      signal
+    )
+      .then((res) => {
+        if (!res.ok) throw new Error(`NOAA stations HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        const tuples = [];
+        for (const s of data.stations || []) {
+          const id = String(s.id || "").trim();
+          const name = String(s.name || "").trim();
+          const state = String(s.state || "").trim();
+          const lat = Number.parseFloat(s.lat);
+          const lon = Number.parseFloat(s.lng);
+          const tzCorr = Number.isFinite(Number(s.timezonecorr)) ? Number(s.timezonecorr) : -5;
+          if (id && name && Number.isFinite(lat) && Number.isFinite(lon)) {
+            tuples.push([id, name, state, Number(lat.toFixed(4)), Number(lon.toFixed(4)), tzCorr]);
+          }
+        }
+        saveState(STATIONS_LS_KEY, { expiresAt: Date.now() + STATIONS_TTL_MS, t: tuples });
+        noaaStationsCache = hydrateCompactStations(tuples);
+        return noaaStationsCache;
+      })
+      .catch((err) => {
+        noaaStationsPromise = null;
+        throw err;
+      });
+  }
+  return noaaStationsPromise;
+}
+
+export function findNearestTideStations(stations, lat, lon, limit = 6) {
+  return stations
+    .map((s) => ({ ...s, distanceKm: earthDistanceKm(lat, lon, s.lat, s.lon) }))
+    .sort((a, b) => a.distanceKm - b.distanceKm)
+    .slice(0, limit);
+}
+
+export function searchTideStations(stations, query, limit = 8) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return [];
+  const scored = [];
+  for (const s of stations) {
+    const idLower = s.id.toLowerCase();
+    const nameLower = s.name.toLowerCase();
+    const fullLower = s.state ? `${nameLower}, ${s.state.toLowerCase()}` : nameLower;
+    let rank = 0;
+    if (idLower === q) rank = 100;
+    else if (idLower.startsWith(q)) rank = 90;
+    else if (nameLower.startsWith(q)) rank = 80;
+    else if (fullLower.includes(q)) rank = 50;
+    if (rank > 0) scored.push({ station: s, rank });
+  }
+  scored.sort((a, b) => b.rank - a.rank || a.station.name.localeCompare(b.station.name));
+  return scored.slice(0, limit).map((item) => item.station);
+}
+
+export function buildClientTideModel(predictions, options) {
+  const {
+    stationId,
+    stationName,
+    timezone = "America/New_York",
+    unitLabel = "ft",
+    includeNow = true,
+    mode = "all",
+    maxDays = 14
+  } = options;
+
+  const tzNow = getCurrentTimeInTimezone(timezone);
+  const dayKeys = [];
+  for (let d = 0; d < maxDays; d++) {
+    dayKeys.push(addDaysToDateKey(tzNow.dateKey, d));
+  }
+  const daySet = new Set(dayKeys);
+
+  const normalized = (predictions || [])
+    .filter((p) => p && typeof p.t === "string")
+    .map((p) => {
+      const isoStart = p.t.replace(" ", "T");
+      const isHigh = p.type === "H";
+      const rawVal = Number.parseFloat(p.v);
+      const val = Number.isFinite(rawVal) ? (Math.abs(rawVal) < 0.05 ? 0 : rawVal) : NaN;
+      const heightText = Number.isFinite(val) ? `${val.toFixed(1)} ${unitLabel}` : "";
+      return {
+        isoStart,
+        dateKey: isoStart.slice(0, 10),
+        isHigh,
+        height: Number.isFinite(val) ? val : null,
+        heightText,
+        clock: formatClockFromIso(isoStart)
+      };
+    });
+
+  const events = [];
+
+  if (includeNow && normalized.length > 0) {
+    const nowLocalStr = `${tzNow.dateKey}T${String(tzNow.hour).padStart(2, "0")}:${String(tzNow.minute).padStart(2, "0")}`;
+    const nextPred = normalized.find((p) => p.isoStart > nowLocalStr);
+    if (nextPred) {
+      const nextWord = nextPred.isHigh ? "High" : "Low";
+      const statusText = nextPred.isHigh ? "Rising" : "Falling";
+      events.push({
+        kind: "now",
+        isoStart: nowLocalStr,
+        summary: `${statusText} → ${nextWord} ${nextPred.clock}`,
+        description: `Tide currently ${statusText.toLowerCase()} toward ${nextWord.toLowerCase()} tide at ${nextPred.clock} (${nextPred.heightText}, MLLW).`,
+        clock: formatClockFromIso(nowLocalStr),
+        heightText: nextPred.heightText,
+        stationId,
+        stationName
+      });
+    }
+  }
+
+  for (let i = 0; i < normalized.length; i++) {
+    const p = normalized[i];
+    if (!daySet.has(p.dateKey)) continue;
+    if (mode === "high" && !p.isHigh) continue;
+    if (mode === "low" && p.isHigh) continue;
+
+    const next = normalized[i + 1];
+    const kind = p.isHigh ? "high" : "low";
+    const arrow = p.isHigh ? "↑" : "↓";
+    const label = p.isHigh ? "High" : "Low";
+    const descParts = [`${label} tide at ${p.clock}`];
+    if (p.heightText) descParts.push(`Height ${p.heightText} (MLLW)`);
+    if (next) {
+      descParts.push(`Next: ${next.isHigh ? "High" : "Low"} at ${next.clock}${next.heightText ? ` (${next.heightText})` : ""}`);
+    }
+
+    events.push({
+      kind,
+      isoStart: p.isoStart,
+      summary: `${arrow} ${label} ${p.heightText}`.trim(),
+      description: descParts.join(" · "),
+      clock: p.clock,
+      height: p.height,
+      heightText: p.heightText,
+      stationId,
+      stationName
+    });
+  }
+
+  const dailySummary = dayKeys.map((dateKey) => {
+    const dayPreds = normalized.filter((p) => p.dateKey === dateKey && p.height !== null);
+    const highs = dayPreds.filter((p) => p.isHigh).map((p) => p.height);
+    const lows = dayPreds.filter((p) => !p.isHigh).map((p) => p.height);
+    return {
+      date: dateKey,
+      maxHigh: highs.length ? Math.max(...highs) : null,
+      minLow: lows.length ? Math.min(...lows) : null
+    };
+  });
+
+  return {
+    stationId,
+    stationName,
+    timezone,
+    unitLabel,
+    mode,
+    dailySummary,
+    events
+  };
+}
+
+// Cache raw 14-day NOAA predictions per (stationId, units) so filter toggles run in <1ms.
+const rawTideCache = new Map();
+
+export async function fetchTidePreview(params, signal) {
+  const {
+    stationId,
+    stationName,
+    timezone = "America/New_York",
+    units = "english",
+    includeNow = true,
+    mode = "all"
+  } = params;
+
+  const noaaUnits = units === "metric" ? "metric" : "english";
+  const unitLabel = noaaUnits === "metric" ? "m" : "ft";
+  const rawKey = `${stationId},${noaaUnits}`;
+  const cached = rawTideCache.get(rawKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      model: buildClientTideModel(cached.predictions, {
+        stationId,
+        stationName,
+        timezone,
+        unitLabel,
+        includeNow,
+        mode,
+        maxDays: 14
+      }),
+      source: "cache"
+    };
+  }
+
+  // Start 1 day earlier so timezone differences never clip early morning tides on day 0
+  const start = new Date(Date.now() - 86400000);
+  const beginDate = `${start.getFullYear()}${String(start.getMonth() + 1).padStart(2, "0")}${String(start.getDate()).padStart(2, "0")}`;
+  const url = `https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&begin_date=${beginDate}&range=360&datum=MLLW&station=${encodeURIComponent(stationId)}&time_zone=lst_ldt&units=${noaaUnits}&interval=hilo&application=Sunblock.app&format=json`;
+  const res = await fetchWithTimeout(url, 7000, signal);
+  if (!res.ok) throw new Error(`NOAA tide HTTP ${res.status}`);
+  const data = await res.json();
+  if (data.error) throw new Error(data.error.message || "NOAA station error");
+  if (!Array.isArray(data.predictions)) throw new Error("Unexpected NOAA response");
+
+  rawTideCache.set(rawKey, { predictions: data.predictions, expiresAt: Date.now() + 30 * 60 * 1000 });
+
+  const model = buildClientTideModel(data.predictions, {
+    stationId,
+    stationName,
+    timezone,
+    unitLabel,
+    includeNow,
+    mode,
+    maxDays: 14
+  });
+  return { model, source: "noaa" };
+}
+
+// Invoker Commands copy button wiring with progressive fallback and VoiceOver repeat-announcement fix.
+export function wireCopyButtons() {
+  const timers = new WeakMap();
+  let lastMessage = "";
+
+  function report(button, ok) {
+    const statusEl = button.parentElement?.querySelector('[role="status"]');
+    clearTimeout(timers.get(button));
+    button.removeAttribute("data-copied");
+    button.removeAttribute("data-failed");
+    let message = ok ? "Copied" : "Copy failed";
+    if (message === lastMessage) message += "\u00A0";
+    lastMessage = message;
+    if (statusEl) statusEl.textContent = "";
+    void button.offsetWidth;
+    button.setAttribute(ok ? "data-copied" : "data-failed", "");
+    requestAnimationFrame(() => {
+      if (statusEl) statusEl.textContent = message;
+    });
+    timers.set(button, setTimeout(() => {
+      button.removeAttribute("data-copied");
+      button.removeAttribute("data-failed");
+      if (statusEl) statusEl.textContent = "";
+    }, 2000));
+  }
+
+  async function copy(button, target) {
+    const text = target.matches("input, textarea") ? target.value : target.innerText.trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      report(button, true);
+    } catch {
+      report(button, false);
+    }
+  }
+
+  document.addEventListener("command", (event) => {
+    if (event.command.startsWith("--copy")) {
+      copy(event.source, event.target);
+    }
+  }, true);
+
+  if (!("CommandEvent" in window)) {
+    document.addEventListener("click", (event) => {
+      if (event.defaultPrevented) return;
+      const button = event.target.closest('button[command^="--copy"]');
+      if (!button) return;
+      const target = document.getElementById(button.getAttribute("commandfor"));
+      if (target) copy(button, target);
+    });
+  }
+}
+
+export function loadSavedState(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveState(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage quota or private mode
+  }
+}
