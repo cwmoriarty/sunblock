@@ -1275,27 +1275,17 @@
     text-underline-offset: 2px;
   }
 
-  /* Footer matching cwmoriarty.com */
+  /* Footer matching cwmoriarty.com — always bottom-left */
   .libleft {
     font-size: 0.9375rem;
     position: fixed;
-    left: 0.75rem;
-    bottom: 0.625rem;
-    padding: 0.25rem 0.5rem;
-  }
-
-  .libleft-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
+    left: 12px;
+    bottom: 10px;
+    text-align: left;
   }
 
   .libleft a {
     color: var(--text);
-  }
-
-  .libleft-sep {
-    color: var(--text-muted);
   }
 
   .build-meta {
@@ -1315,22 +1305,11 @@
     }
   }
 
-  @media (max-width: 900px) {
-    .libleft {
-      position: static;
-      text-align: center;
-      margin: 0 auto 1rem;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-    }
-  }
-
   @media (max-width: 640px) {
     .centered {
       width: 96%;
       justify-content: flex-start;
-      padding-block: 1.25rem 1.5rem;
+      padding-block: 1.25rem 4.5rem;
     }
 
     .cal-gutter-col,
@@ -1341,10 +1320,6 @@
 
     .cal-body {
       height: 19.5rem;
-    }
-
-    .free-badge {
-      display: none;
     }
   }
 
