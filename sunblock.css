@@ -31,12 +31,20 @@
   --apple-red-dot-dark: #ff453a;
   --apple-blue-light: #0066cc;
   --apple-blue-dark: #0a84ff;
-  --primary-btn-light: #1c1c1e;
-  --primary-btn-dark: #f5f5f7;
-  --primary-btn-text-light: #ffffff;
-  --primary-btn-text-dark: #1c1c1e;
-  --primary-btn-hover-light: #333336;
-  --primary-btn-hover-dark: #e5e5ea;
+  --accent-light: #2d6a4f;
+  --accent-hover-light: #23533d;
+  --accent-soft-light: rgba(45, 106, 79, 0.11);
+  --accent-ink-light: #ffffff;
+  --accent-dark: #74c69d;
+  --accent-hover-dark: #8fd4b2;
+  --accent-soft-dark: rgba(116, 198, 157, 0.14);
+  --accent-ink-dark: #0c1f17;
+  --border-strong-light: #8e8e93;
+  --border-strong-dark: #636366;
+  --libleft-fade-solid-light: rgba(255, 255, 255, 0.96);
+  --libleft-fade-mid-light: rgba(255, 255, 255, 0.72);
+  --libleft-fade-solid-dark: rgba(20, 20, 22, 0.96);
+  --libleft-fade-mid-dark: rgba(20, 20, 22, 0.72);
 
   --ev-blue-bg-light: rgba(0, 122, 255, 0.12);
   --ev-blue-bg-dark: rgba(10, 132, 255, 0.22);
@@ -74,6 +82,10 @@
   --ev-coral-bg-dark: rgba(251, 146, 60, 0.22);
   --ev-coral-text-light: #7c2d12;
   --ev-coral-text-dark: #fed7aa;
+  --ev-aqi-bg-light: rgba(192, 38, 211, 0.14);
+  --ev-aqi-bg-dark: rgba(232, 121, 249, 0.22);
+  --ev-aqi-text-light: #701a75;
+  --ev-aqi-text-dark: #f5d0fe;
 
   /* Active semantic tokens (fallback for browsers without light-dark()) */
   --bg: var(--bg-light);
@@ -85,15 +97,19 @@
   --border: var(--border-light);
   --grid: var(--grid-light);
   --control-border: var(--control-border-light);
+  --border-strong: var(--border-strong-light);
   --text: var(--text-light);
   --text-sec: var(--text-sec-light);
   --text-muted: var(--text-muted-light);
   --apple-red: var(--apple-red-light);
   --apple-red-dot: var(--apple-red-dot-light);
   --apple-blue: var(--apple-blue-light);
-  --primary-btn: var(--primary-btn-light);
-  --primary-btn-text: var(--primary-btn-text-light);
-  --primary-btn-hover: var(--primary-btn-hover-light);
+  --accent: var(--accent-light);
+  --accent-hover: var(--accent-hover-light);
+  --accent-soft: var(--accent-soft-light);
+  --accent-ink: var(--accent-ink-light);
+  --libleft-fade-solid: var(--libleft-fade-solid-light);
+  --libleft-fade-mid: var(--libleft-fade-mid-light);
   --ev-blue-bg: var(--ev-blue-bg-light);
   --ev-blue-text: var(--ev-blue-text-light);
   --ev-green-bg: var(--ev-green-bg-light);
@@ -112,6 +128,8 @@
   --ev-teal-text: var(--ev-teal-text-light);
   --ev-coral-bg: var(--ev-coral-bg-light);
   --ev-coral-text: var(--ev-coral-text-light);
+  --ev-aqi-bg: var(--ev-aqi-bg-light);
+  --ev-aqi-text: var(--ev-aqi-text-light);
   --shadow-window: 0 6px 24px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.05);
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -119,7 +137,7 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   color-scheme: light dark;
-  accent-color: var(--apple-blue);
+  accent-color: var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -133,15 +151,19 @@
     --border: var(--border-dark);
     --grid: var(--grid-dark);
     --control-border: var(--control-border-dark);
+    --border-strong: var(--border-strong-dark);
     --text: var(--text-dark);
     --text-sec: var(--text-sec-dark);
     --text-muted: var(--text-muted-dark);
     --apple-red: var(--apple-red-dark);
     --apple-red-dot: var(--apple-red-dot-dark);
     --apple-blue: var(--apple-blue-dark);
-    --primary-btn: var(--primary-btn-dark);
-    --primary-btn-text: var(--primary-btn-text-dark);
-    --primary-btn-hover: var(--primary-btn-hover-dark);
+    --accent: var(--accent-dark);
+    --accent-hover: var(--accent-hover-dark);
+    --accent-soft: var(--accent-soft-dark);
+    --accent-ink: var(--accent-ink-dark);
+    --libleft-fade-solid: var(--libleft-fade-solid-dark);
+    --libleft-fade-mid: var(--libleft-fade-mid-dark);
     --ev-blue-bg: var(--ev-blue-bg-dark);
     --ev-blue-text: var(--ev-blue-text-dark);
     --ev-green-bg: var(--ev-green-bg-dark);
@@ -160,6 +182,8 @@
     --ev-teal-text: var(--ev-teal-text-dark);
     --ev-coral-bg: var(--ev-coral-bg-dark);
     --ev-coral-text: var(--ev-coral-text-dark);
+    --ev-aqi-bg: var(--ev-aqi-bg-dark);
+    --ev-aqi-text: var(--ev-aqi-text-dark);
     --shadow-window: none;
     --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55);
   }
@@ -176,15 +200,19 @@
     --border: light-dark(var(--border-light), var(--border-dark));
     --grid: light-dark(var(--grid-light), var(--grid-dark));
     --control-border: light-dark(var(--control-border-light), var(--control-border-dark));
+    --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
     --text: light-dark(var(--text-light), var(--text-dark));
     --text-sec: light-dark(var(--text-sec-light), var(--text-sec-dark));
     --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
     --apple-red: light-dark(var(--apple-red-light), var(--apple-red-dark));
     --apple-red-dot: light-dark(var(--apple-red-dot-light), var(--apple-red-dot-dark));
     --apple-blue: light-dark(var(--apple-blue-light), var(--apple-blue-dark));
-    --primary-btn: light-dark(var(--primary-btn-light), var(--primary-btn-dark));
-    --primary-btn-text: light-dark(var(--primary-btn-text-light), var(--primary-btn-text-dark));
-    --primary-btn-hover: light-dark(var(--primary-btn-hover-light), var(--primary-btn-hover-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --accent-hover: light-dark(var(--accent-hover-light), var(--accent-hover-dark));
+    --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+    --accent-ink: light-dark(var(--accent-ink-light), var(--accent-ink-dark));
+    --libleft-fade-solid: light-dark(var(--libleft-fade-solid-light), var(--libleft-fade-solid-dark));
+    --libleft-fade-mid: light-dark(var(--libleft-fade-mid-light), var(--libleft-fade-mid-dark));
     --ev-blue-bg: light-dark(var(--ev-blue-bg-light), var(--ev-blue-bg-dark));
     --ev-blue-text: light-dark(var(--ev-blue-text-light), var(--ev-blue-text-dark));
     --ev-green-bg: light-dark(var(--ev-green-bg-light), var(--ev-green-bg-dark));
@@ -203,6 +231,8 @@
     --ev-teal-text: light-dark(var(--ev-teal-text-light), var(--ev-teal-text-dark));
     --ev-coral-bg: light-dark(var(--ev-coral-bg-light), var(--ev-coral-bg-dark));
     --ev-coral-text: light-dark(var(--ev-coral-text-light), var(--ev-coral-text-dark));
+    --ev-aqi-bg: light-dark(var(--ev-aqi-bg-light), var(--ev-aqi-bg-dark));
+    --ev-aqi-text: light-dark(var(--ev-aqi-text-light), var(--ev-aqi-text-dark));
   }
 }
 
@@ -229,7 +259,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--apple-blue);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
 }
@@ -245,6 +275,10 @@
     clip-path: inset(50%);
     white-space: nowrap;
     border: 0;
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -323,8 +357,8 @@
   }
 
   .city-trigger:hover {
-    background: var(--raised);
-    border-bottom-color: var(--apple-blue);
+    background: var(--accent-soft);
+    border-bottom-color: var(--accent);
   }
 
   .city-trigger svg {
@@ -532,7 +566,7 @@
 
   .copy-btn[data-copied] .icon-check {
     display: inline-block;
-    color: var(--apple-blue);
+    color: var(--accent);
   }
 
   .copy-status {
@@ -684,7 +718,7 @@
   }
 
   .unit-segment label:has(input:focus-visible) {
-    outline: 2px solid var(--apple-blue);
+    outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
 
@@ -962,6 +996,12 @@
     color: var(--ev-coral-text);
   }
 
+  .cal-event-sunblock[data-kind="aqi"] {
+    border-inline-start-color: #c026d3;
+    background: var(--ev-aqi-bg);
+    color: var(--ev-aqi-text);
+  }
+
   .cal-event-sunblock[data-kind="high"] {
     border-inline-start-color: #007aff;
     background: var(--ev-blue-bg);
@@ -1035,6 +1075,61 @@
     cursor: pointer;
   }
 
+  @supports not (accent-color: auto) {
+    .toggle-check {
+      position: relative;
+      padding-inline-start: 1.25rem;
+    }
+
+    .toggle-check input[type="checkbox"] {
+      position: absolute;
+      clip-path: inset(50%);
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      white-space: nowrap;
+    }
+
+    .toggle-check input[type="checkbox"] + span::before {
+      content: "";
+      position: absolute;
+      inset-inline-start: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 0.875rem;
+      height: 0.875rem;
+      border: 1.5px solid var(--control-border);
+      background: var(--surface);
+      border-radius: 0.25rem;
+      box-sizing: border-box;
+    }
+
+    .toggle-check input[type="checkbox"]:focus-visible + span::before {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .toggle-check input[type="checkbox"]:checked + span::before {
+      background-color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .toggle-check input[type="checkbox"]:checked + span::after {
+      content: "✓";
+      position: absolute;
+      inset-inline-start: 0.15rem;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--accent-ink);
+      font-weight: 700;
+      font-size: 0.65rem;
+      line-height: 1;
+    }
+  }
+
   .cal-select-wrap {
     display: inline-flex;
     align-items: center;
@@ -1052,11 +1147,6 @@
     background: var(--surface);
     color: var(--text);
     cursor: pointer;
-  }
-
-  .free-badge {
-    font-size: 0.75rem;
-    color: var(--text-muted);
   }
 
   /* Nearby Harbor Quick Switcher (Tide page — 6px control radius, quiet raised selection) */
@@ -1094,8 +1184,8 @@
   }
 
   .station-pill[aria-pressed="true"] {
-    background: var(--raised);
-    border-color: var(--control-border);
+    background: var(--accent-soft);
+    border-color: var(--accent);
     color: var(--text);
     font-weight: 500;
   }
@@ -1224,13 +1314,13 @@
   }
 
   .btn-apple {
-    background: var(--primary-btn);
-    color: var(--primary-btn-text);
+    background: var(--accent);
+    color: var(--accent-ink);
     border: 1px solid transparent;
   }
 
   .btn-apple:hover {
-    background: var(--primary-btn-hover);
+    background: var(--accent-hover);
   }
 
   .btn-google {
@@ -1267,7 +1357,7 @@
 
   .text-action:hover,
   .secondary-links a:hover {
-    color: var(--text);
+    color: var(--accent);
   }
 
   .secondary-links a {
@@ -1275,24 +1365,86 @@
     text-underline-offset: 2px;
   }
 
-  /* Footer matching cwmoriarty.com — always bottom-left */
+  /* Ecosystem bottom-left signature (.libleft) */
   .libleft {
-    font-size: 0.9375rem;
     position: fixed;
-    left: 12px;
+    left: 10px;
     bottom: 10px;
+    z-index: 50;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 2px 4px;
+    line-height: 1.2;
+    color: var(--text);
+    isolation: isolate;
     text-align: left;
   }
 
-  .libleft a {
-    color: var(--text);
+  .libleft-brand,
+  .libleft-updated {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    text-shadow:
+      0 0 2px var(--libleft-fade-solid),
+      0 0 5px var(--libleft-fade-solid),
+      0 0 8px var(--libleft-fade-mid);
   }
 
-  .build-meta {
-    font-size: 0.75rem;
+  .libleft-brand::before,
+  .libleft-updated::before {
+    content: "";
+    position: absolute;
+    inset: -2px -5px;
+    z-index: -1;
+    pointer-events: none;
+    border-radius: 6px;
+    background: radial-gradient(
+      ellipse at center,
+      var(--libleft-fade-solid) 35%,
+      var(--libleft-fade-mid) 72%,
+      transparent 100%
+    );
+  }
+
+  .libleft-brand {
+    font-size: large;
+  }
+
+  .libleft-brand a {
+    color: var(--text);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: var(--border-strong);
+  }
+
+  .libleft-brand a:hover {
+    color: var(--accent);
+    text-decoration-color: var(--accent);
+  }
+
+  .libleft-updated {
+    inline-size: 100%;
+    justify-content: space-between;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.68rem;
     color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-    margin-top: 0.125rem;
+    text-decoration: none;
+  }
+
+  .libleft-updated:hover {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  @media print {
+    .libleft {
+      display: none !important;
+    }
   }
 
   @media (prefers-reduced-motion: no-preference) {
@@ -1345,6 +1497,10 @@
     .station-pill,
     .event-inspector {
       border: 1px solid ButtonText;
+    }
+
+    .libleft {
+      background: Canvas;
     }
   }
 }

@@ -363,10 +363,21 @@ export function buildOutlookSubscribeUrl(httpsFeedUrl, calendarName) {
   return `https://outlook.live.com/calendar/0/addfromweb?${qs.toString()}`;
 }
 
+export function aqiCategory(aqi) {
+  if (aqi >= 301) return { short: "Hazardous", full: "Hazardous" };
+  if (aqi >= 201) return { short: "Very unhealthy", full: "Very unhealthy" };
+  if (aqi >= 151) return { short: "Unhealthy", full: "Unhealthy" };
+  if (aqi >= 101) return { short: "Sensitive groups", full: "Unhealthy for sensitive groups" };
+  if (aqi >= 51) return { short: "Moderate", full: "Moderate" };
+  return { short: "Good", full: "Good" };
+}
+
 // DST-safe 14-day weather model builder matching functions/sunblock.js
 export function buildClientWeatherModel(forecastData, options = {}) {
   const {
     minUV = 3,
+    includeAqi = false,
+    aqiData = null,
     includeNow = true,
     includePrecip = true,
     includeWind = false,
@@ -427,6 +438,20 @@ export function buildClientWeatherModel(forecastData, options = {}) {
     daily.time.forEach((dStr, idx) => dailyIndexByDate.set(dStr, idx));
   }
 
+  const aqiByTime = new Map();
+  if (aqiData && aqiData.hourly && Array.isArray(aqiData.hourly.time)) {
+    const aTimes = aqiData.hourly.time;
+    const aVals = aqiData.hourly.us_aqi || [];
+    const pmVals = aqiData.hourly.pm2_5 || [];
+    for (let k = 0; k < aTimes.length; k++) {
+      const val = Number(aVals[k]);
+      if (Number.isFinite(val)) {
+        const pm = Number(pmVals[k]);
+        aqiByTime.set(aTimes[k], { aqi: val, pm25: Number.isFinite(pm) ? pm : null });
+      }
+    }
+  }
+
   const dateKeys = Array.from(buckets.keys()).slice(0, maxDays);
 
   for (let dayPos = 0; dayPos < dateKeys.length; dayPos++) {
@@ -444,9 +469,17 @@ export function buildClientWeatherModel(forecastData, options = {}) {
     let peakPrecipIdx = -1;
     let peakWindSpeed = 0;
     let peakWindIdx = -1;
+    let peakAqi = -1;
+    let peakPm25 = null;
+    let peakAqiIdx = -1;
+    let dayMaxAqi = -1;
 
     for (const i of indices) {
       const temp = hourly.temperature_2m?.[i];
+      const aqiEntry = aqiByTime.get(times[i]);
+      if (aqiEntry && aqiEntry.aqi > dayMaxAqi) {
+        dayMaxAqi = aqiEntry.aqi;
+      }
       if (Number(hourly.is_day?.[i]) === 1 && Number.isFinite(temp)) {
         foundDaytime = true;
         if (temp > maxTemp) { maxTemp = temp; warmestIdx = i; }
@@ -465,6 +498,12 @@ export function buildClientWeatherModel(forecastData, options = {}) {
           peakWindSpeed = wSpd;
           peakWindIdx = i;
         }
+
+        if (aqiEntry && aqiEntry.aqi > peakAqi) {
+          peakAqi = aqiEntry.aqi;
+          peakPm25 = aqiEntry.pm25;
+          peakAqiIdx = i;
+        }
       }
     }
 
@@ -479,7 +518,8 @@ export function buildClientWeatherModel(forecastData, options = {}) {
       low: foundDaytime ? Math.round(minTemp) : null,
       sunrise,
       sunset,
-      precipProbMax: Math.round(Number(daily.precipitation_probability_max?.[dIdx] ?? 0))
+      precipProbMax: Math.round(Number(daily.precipitation_probability_max?.[dIdx] ?? 0)),
+      aqiMax: dayMaxAqi >= 0 ? Math.round(dayMaxAqi) : null
     });
 
     if (!foundDaytime) continue;
@@ -558,6 +598,21 @@ export function buildClientWeatherModel(forecastData, options = {}) {
       });
     }
 
+    if (includeAqi && peakAqiIdx >= 0 && peakAqi >= 101) {
+      const roundedAqi = Math.round(peakAqi);
+      const cat = aqiCategory(roundedAqi);
+      const aqiDesc = [`Peak daytime US AQI ${roundedAqi} (${cat.full})`];
+      if (peakPm25 !== null) aqiDesc.push(`PM2.5 ${peakPm25.toFixed(1)} µg/m³`);
+      events.push({
+        kind: "aqi",
+        isoStart: times[peakAqiIdx],
+        summary: `😷 AQI ${roundedAqi} · ${cat.short}`,
+        description: aqiDesc.join(" · "),
+        aqi: roundedAqi,
+        condition: cat.full
+      });
+    }
+
     if (includeSun && sunsetIso && sunset) {
       events.push({
         kind: "sun",
@@ -582,6 +637,7 @@ export function buildClientWeatherModel(forecastData, options = {}) {
 
 // Cache raw 14-day Open-Meteo payloads so toggling UI options recomputes in <1ms with zero network requests.
 const rawWeatherCache = new Map();
+const rawAqiCache = new Map();
 
 export async function fetchWeatherPreview(params, signal) {
   const {
@@ -589,39 +645,60 @@ export async function fetchWeatherPreview(params, signal) {
     lon,
     units,
     minUV = 3,
+    includeAqi = false,
     includeNow = true,
     includePrecip = true,
     includeWind = false,
     includeSun = false
   } = params;
 
-  const rawKey = `${lat.toFixed(2)},${lon.toFixed(2)},${units}`;
-  const cached = rawWeatherCache.get(rawKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return {
-      model: buildClientWeatherModel(cached.data, { minUV, includeNow, includePrecip, includeWind, includeSun, maxDays: 14 }),
-      source: "cache"
-    };
-  }
+  const coordKey = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+  const rawKey = `${coordKey},${units}`;
 
-  const unitParams = units === "C"
-    ? "&wind_speed_unit=kmh&precipitation_unit=mm"
-    : "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch";
-  const omUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}&forecast_days=14&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m&daily=sunrise,sunset,precipitation_sum,precipitation_probability_max&timezone=auto${unitParams}`;
-  const res = await fetchWithTimeout(omUrl, 6500, signal);
-  if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
-  const data = await res.json();
-  rawWeatherCache.set(rawKey, { data, expiresAt: Date.now() + 10 * 60 * 1000 });
+  const getWeather = async () => {
+    const cached = rawWeatherCache.get(rawKey);
+    if (cached && cached.expiresAt > Date.now()) return { data: cached.data, source: "cache" };
+    const unitParams = units === "C"
+      ? "&wind_speed_unit=kmh&precipitation_unit=mm"
+      : "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch";
+    const omUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}&forecast_days=14&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m&daily=sunrise,sunset,precipitation_sum,precipitation_probability_max&timezone=auto${unitParams}`;
+    const res = await fetchWithTimeout(omUrl, 6500, signal);
+    if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
+    const data = await res.json();
+    rawWeatherCache.set(rawKey, { data, expiresAt: Date.now() + 10 * 60 * 1000 });
+    return { data, source: "open-meteo" };
+  };
+
+  const getAqi = async () => {
+    if (!includeAqi) return null;
+    const cached = rawAqiCache.get(coordKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
+    try {
+      const aqiUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}&forecast_days=7&hourly=us_aqi,pm2_5&timezone=auto`;
+      const res = await fetchWithTimeout(aqiUrl, 5000, signal);
+      if (!res.ok) return null;
+      const data = await res.json();
+      rawAqiCache.set(coordKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
+      return data;
+    } catch (err) {
+      if (err.name === "AbortError") throw err;
+      return null;
+    }
+  };
+
+  const [{ data, source }, aqiData] = await Promise.all([getWeather(), getAqi()]);
 
   const model = buildClientWeatherModel(data, {
     minUV,
+    includeAqi,
+    aqiData,
     includeNow,
     includePrecip,
     includeWind,
     includeSun,
     maxDays: 14
   });
-  return { model, source: "open-meteo" };
+  return { model, source };
 }
 
 // NOAA Tide Stations & Predictions helpers (compact 7-day localStorage cache eliminates repeated 1.4 MB downloads).

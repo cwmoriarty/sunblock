@@ -22,6 +22,12 @@
         ]
       },
       {
+        "source": "**/*.@(png|svg|ico|webp)",
+        "headers": [
+          { "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }
+        ]
+      },
+      {
         "source": "**/*.html",
         "headers": [
           { "key": "Cache-Control", "value": "public, max-age=300, stale-while-revalidate=3600" }
@@ -31,11 +37,17 @@
     "rewrites": [
       {
         "source": "/cal/**",
-        "function": "cal"
+        "run": {
+          "serviceId": "cal",
+          "region": "us-central1"
+        }
       },
       {
         "source": "/tide/**",
-        "function": "tide"
+        "run": {
+          "serviceId": "tide",
+          "region": "us-central1"
+        }
       },
       {
         "source": "!/@(cal|tide)/**",

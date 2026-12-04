@@ -6,13 +6,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>Sunblock 0.6a — Weather Calendar</title>
-  <meta name="description" content="Daily high, low, UV, wind, sunset, and precipitation forecasts inside Apple Calendar, Google Calendar, and Outlook without marking you busy.">
+  <meta name="description" content="Daily high, low, UV, rain, wind, air quality, and sunset forecasts inside Apple Calendar, Google Calendar, and Outlook without marking you busy.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta property="og:title" content="Sunblock — Weather Calendar">
-  <meta property="og:description" content="Daily high, low, UV, wind, sunset, and rain forecasts directly in Apple Calendar, Google Calendar, and Outlook.">
+  <meta property="og:description" content="Daily high, low, UV, rain, wind, air quality, and sunset forecasts directly in Apple Calendar, Google Calendar, and Outlook.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sunblock.app">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="https://sunblock.app/og-preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Sunblock 3-day weather forecast inside Apple Calendar">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://sunblock.app/og-preview.png">
   <link rel="preconnect" href="https://api.open-meteo.com" crossorigin>
+  <link rel="preconnect" href="https://air-quality-api.open-meteo.com" crossorigin>
   <link rel="stylesheet" href="./sunblock.css">
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-914SDJ7S2Z"></script>
   <script>window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag('js', new Date()); gtag('config', 'G-914SDJ7S2Z');</script>
@@ -224,6 +232,10 @@
             <input type="checkbox" id="optWind">
             <span>Windy</span>
           </label>
+          <label class="toggle-check" for="optAqi">
+            <input type="checkbox" id="optAqi">
+            <span>Air quality</span>
+          </label>
           <label class="toggle-check" for="optSun">
             <input type="checkbox" id="optSun">
             <span>Sunset</span>
@@ -277,8 +289,8 @@
   </div>
 
   <footer class="libleft">
-    <div>👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
-    <div class="build-meta">Sunblock 0.6a · Built 2026-11-29 15:21 UTC</div>
+    <div class="libleft-brand">👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
+    <a class="libleft-updated" href="https://github.com/cwmoriarty/sunblock/commit/4df8df7" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-03 20:37</span></a>
   </footer>
 
   <script type="module">
@@ -308,6 +320,7 @@
       minUV: "3",
       includePrecip: true,
       includeWind: false,
+      includeAqi: false,
       includeSun: false,
       includeNow: true,
       showSample: true,
@@ -334,6 +347,7 @@
     const downloadIcsLink = document.getElementById("downloadIcsLink");
     const optPrecip = document.getElementById("optPrecip");
     const optWind = document.getElementById("optWind");
+    const optAqi = document.getElementById("optAqi");
     const optSun = document.getElementById("optSun");
     const optNow = document.getElementById("optNow");
     const optUv = document.getElementById("optUv");
@@ -370,6 +384,7 @@
       if (state.minUV !== "3") qs.set("uv", state.minUV);
       if (!state.includePrecip) qs.set("precip", "0");
       if (state.includeWind) qs.set("wind", "1");
+      if (state.includeAqi) qs.set("aqi", "1");
       if (state.includeSun) qs.set("sun", "1");
       if (!state.includeNow) qs.set("now", "0");
       return `?${qs.toString()}`;
@@ -398,6 +413,7 @@
           minUV: state.minUV,
           includePrecip: state.includePrecip,
           includeWind: state.includeWind,
+          includeAqi: state.includeAqi,
           includeSun: state.includeSun,
           includeNow: state.includeNow,
           showSample: state.showSample
@@ -418,6 +434,7 @@
           lon: state.lon,
           units: state.units,
           minUV: parsedMinUvValue(),
+          includeAqi: state.includeAqi,
           includeNow: state.includeNow,
           includePrecip: state.includePrecip,
           includeWind: state.includeWind,
@@ -531,9 +548,15 @@
             const sunPart = summary.sunrise && summary.sunset
               ? ` · ${summary.sunrise.replace(" AM", "a")}–${summary.sunset.replace(" PM", "p")}`
               : "";
-            allDayEl.textContent = `${summary.high}${unit} / ${summary.low}${unit}${sunPart}`;
+            const aqiPart = state.includeAqi && summary.aqiMax !== null
+              ? ` · AQI ${summary.aqiMax}`
+              : "";
+            const fullText = `${summary.high}${unit} / ${summary.low}${unit}${sunPart}${aqiPart}`;
+            allDayEl.textContent = fullText;
+            allDayEl.title = fullText;
           } else {
             allDayEl.textContent = "—";
+            allDayEl.removeAttribute("title");
           }
         }
       });
@@ -936,6 +959,12 @@
       refreshPreview();
     });
 
+    optAqi.addEventListener("change", () => {
+      state.includeAqi = optAqi.checked;
+      syncLinksAndPersistence();
+      refreshPreview();
+    });
+
     optSun.addEventListener("change", () => {
       state.includeSun = optSun.checked;
       syncLinksAndPersistence();
@@ -963,6 +992,34 @@
     // Startup: 1) URL query params -> 2) localStorage -> 3) IP consensus detection
     renderAppleCalendar();
 
+    function applyUrlOptionOverrides(urlParams) {
+      if (urlParams.has("aqi")) {
+        state.includeAqi = !["0", "false", "off", "no"].includes(urlParams.get("aqi").toLowerCase());
+        optAqi.checked = state.includeAqi;
+      }
+      if (urlParams.has("wind")) {
+        state.includeWind = !["0", "false", "off", "no"].includes(urlParams.get("wind").toLowerCase());
+        optWind.checked = state.includeWind;
+      }
+      if (urlParams.has("sun")) {
+        state.includeSun = !["0", "false", "off", "no"].includes(urlParams.get("sun").toLowerCase());
+        optSun.checked = state.includeSun;
+      }
+      if (urlParams.has("precip")) {
+        state.includePrecip = !["0", "false", "off", "no"].includes(urlParams.get("precip").toLowerCase());
+        optPrecip.checked = state.includePrecip;
+      }
+      if (urlParams.has("now")) {
+        state.includeNow = !["0", "false", "off", "no"].includes(urlParams.get("now").toLowerCase());
+        optNow.checked = state.includeNow;
+      }
+      const qUv = urlParams.get("uv");
+      if (qUv && ["1", "3", "6", "off"].includes(qUv)) {
+        state.minUV = qUv;
+        optUv.value = state.minUV;
+      }
+    }
+
     async function init() {
       const urlParams = new URLSearchParams(location.search);
       const qLat = Number.parseFloat(urlParams.get("lat"));
@@ -975,6 +1032,7 @@
           state.units = qUnits;
           unitRadios.forEach((r) => { r.checked = r.value === state.units; });
         }
+        applyUrlOptionOverrides(urlParams);
         applyLocation({ name: qLoc || `${qLat.toFixed(2)}, ${qLon.toFixed(2)}`, lat: qLat, lon: qLon, country: qUnits === "C" ? "INTL" : "US" });
         return;
       }
@@ -985,6 +1043,7 @@
         state.minUV = ["1", "3", "6", "off"].includes(String(saved.minUV)) ? String(saved.minUV) : "3";
         state.includePrecip = saved.includePrecip !== false;
         state.includeWind = Boolean(saved.includeWind);
+        state.includeAqi = Boolean(saved.includeAqi);
         state.includeSun = Boolean(saved.includeSun);
         state.includeNow = saved.includeNow !== false;
         state.showSample = saved.showSample !== false;
@@ -993,13 +1052,16 @@
         optUv.value = state.minUV;
         optPrecip.checked = state.includePrecip;
         optWind.checked = state.includeWind;
+        optAqi.checked = state.includeAqi;
         optSun.checked = state.includeSun;
         optNow.checked = state.includeNow;
         optSample.checked = state.showSample;
+        applyUrlOptionOverrides(urlParams);
         applyLocation(saved);
         return;
       }
 
+      applyUrlOptionOverrides(urlParams);
       try {
         const detected = await detectIpLocation();
         applyLocation(detected, { autoUnit: true });
