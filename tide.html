@@ -21,8 +21,7 @@
   <meta name="twitter:image" content="https://sunblock.app/og-preview.png">
   <link rel="preconnect" href="https://api.tidesandcurrents.noaa.gov" crossorigin>
   <link rel="stylesheet" href="./sunblock.css">
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-914SDJ7S2Z"></script>
-  <script>window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag('js', new Date()); gtag('config', 'G-914SDJ7S2Z');</script>
+  <link rel="modulepreload" href="./sunblock-core.js">
 </head>
 
 <body>
@@ -494,6 +493,14 @@
       inspectorClose.addEventListener("click", closeEventInspector);
     }
 
+    if (!supportsNativePopover && inspector) {
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && inspector.classList.contains("is-open")) {
+          closeEventInspector();
+        }
+      });
+    }
+
     function renderTideCalendar() {
       const model = currentModel;
       const tzNow = getCurrentTimeInTimezone(model.timezone || state.timezone);
@@ -547,9 +554,12 @@
         const summary = sliceSummaries[idx];
         if (allDayEl) {
           if (summary && summary.maxHigh !== null && summary.minLow !== null) {
-            allDayEl.textContent = `H ${summary.maxHigh.toFixed(1)} ${unitLabel} · L ${summary.minLow.toFixed(1)} ${unitLabel}`;
+            const rangeText = `H ${summary.maxHigh.toFixed(1)} ${unitLabel} · L ${summary.minLow.toFixed(1)} ${unitLabel}`;
+            allDayEl.textContent = rangeText;
+            allDayEl.title = rangeText;
           } else {
             allDayEl.textContent = "—";
+            allDayEl.removeAttribute("title");
           }
         }
       });
@@ -590,11 +600,18 @@
           return { ...ev, topPct };
         });
 
-        // Reverse pass so late-night "Now" + High/Low tide cards never overlap at the bottom edge
+        // Reverse pass so late-night "Now" + High/Low tide cards stay inside the grid,
+        // followed by a bounded forward pass so top-clamped items never overlap each other.
         for (let k = positionedTides.length - 2; k >= 0; k--) {
           const maxAllowedTop = positionedTides[k + 1].topPct - cardHeightPct - 1.5;
           if (positionedTides[k].topPct > maxAllowedTop) {
             positionedTides[k].topPct = Math.max(0, maxAllowedTop);
+          }
+        }
+        for (let k = 1; k < positionedTides.length; k++) {
+          const minTop = positionedTides[k - 1].topPct + cardHeightPct + 1.5;
+          if (positionedTides[k].topPct < minTop) {
+            positionedTides[k].topPct = Math.min(100 - cardHeightPct, minTop);
           }
         }
 
@@ -610,9 +627,12 @@
 
           const textEl = document.createElement("span");
           textEl.className = "event-sunblock-text";
-          textEl.textContent = ev.kind === "now"
+          const labelText = ev.kind === "now"
             ? ev.summary
             : `${ev.summary} · ${ev.clock || formatClockFromIso(ev.isoStart)}`;
+          textEl.textContent = labelText;
+          btn.title = labelText;
+          btn.setAttribute("aria-label", labelText);
 
           btn.appendChild(textEl);
           btn.addEventListener("click", () => openEventInspector(ev));
@@ -740,6 +760,8 @@
         li.append(nameSpan, subSpan);
         li.addEventListener("mousedown", (e) => {
           e.preventDefault();
+        });
+        li.addEventListener("click", () => {
           applyStation(s);
           closeStationSearch(true);
         });
@@ -886,6 +908,7 @@
       const urlParams = new URLSearchParams(location.search);
       const qId = urlParams.get("id");
       const qLoc = urlParams.get("loc");
+      const qTz = urlParams.get("tz");
       const qUnits = urlParams.get("units")?.toLowerCase();
       const qMode = urlParams.get("mode")?.toLowerCase();
 
@@ -897,6 +920,13 @@
         state.mode = qMode;
         modeRadios.forEach((r) => { r.checked = r.value === state.mode; });
       }
+      if (urlParams.has("now")) {
+        state.includeNow = !["0", "false", "off", "no"].includes(urlParams.get("now").toLowerCase());
+        optNow.checked = state.includeNow;
+      }
+      if (qTz && /^[A-Za-z0-9/_+-]{1,64}$/.test(qTz.trim())) {
+        state.timezone = qTz.trim();
+      }
 
       const stationsPromise = fetchNoaaTideStations().catch((err) => {
         console.error("Could not load NOAA stations:", err);
@@ -904,22 +934,35 @@
       });
 
       if (qId && /^[A-Za-z0-9_-]{1,20}$/.test(qId)) {
-        applyStation({ id: qId, name: qLoc || `Station ${qId}` });
+        const initialTz = state.timezone;
+        applyStation({ id: qId, name: qLoc || `Station ${qId}`, tz: initialTz });
         allStations = await stationsPromise;
         const found = allStations.find((s) => s.id === qId);
         if (found) {
           nearbyStations = findNearestTideStations(allStations, found.lat, found.lon, 6);
-          applyStation({ ...found, distanceKm: 0 });
+          const resolvedName = qLoc || formatStationDisplayName(found);
+          const resolvedTz = qTz ? initialTz : (found.tz || initialTz);
+          const tzChanged = resolvedTz !== state.timezone;
+          state.stationName = resolvedName;
+          state.timezone = resolvedTz;
+          state.distanceKm = 0;
+          stationLabel.textContent = state.stationName;
+          stationMeta.textContent = `NOAA Station ${state.stationId} · 0.0 ${state.units === "metric" ? "km" : "mi"} away`;
+          renderNearbyPills();
+          syncLinksAndPersistence();
+          if (tzChanged) {
+            refreshPreview();
+          }
         }
         return;
       }
 
       const saved = loadSavedState(STORAGE_KEY) || loadSavedState("sunblock_tide_prefs_v1");
       if (saved && saved.stationId && saved.stationName) {
-        state.units = saved.units === "metric" ? "metric" : "english";
-        state.mode = ["all", "high", "low"].includes(saved.mode) ? saved.mode : "all";
-        state.includeNow = saved.includeNow !== false;
-        state.timezone = saved.timezone || "America/New_York";
+        if (!qUnits) state.units = saved.units === "metric" ? "metric" : "english";
+        if (!qMode) state.mode = ["all", "high", "low"].includes(saved.mode) ? saved.mode : "all";
+        if (!urlParams.has("now")) state.includeNow = saved.includeNow !== false;
+        if (!qTz) state.timezone = saved.timezone || "America/New_York";
 
         unitRadios.forEach((r) => { r.checked = r.value === state.units; });
         modeRadios.forEach((r) => { r.checked = r.value === state.mode; });
@@ -935,8 +978,8 @@
         const found = allStations.find((s) => s.id === saved.stationId);
         if (found) {
           nearbyStations = findNearestTideStations(allStations, found.lat, found.lon, 6);
-          if (found.tz && found.tz !== state.timezone) {
-            applyStation({ ...found, distanceKm: saved.distanceKm });
+          if (!qTz && found.tz && found.tz !== state.timezone) {
+            applyStation({ ...found, distanceKm: saved.distanceKm }, { resetOffset: false });
           } else {
             renderNearbyPills();
           }
@@ -965,6 +1008,8 @@
 
     init();
   </script>
+  <script async fetchpriority="low" src="https://www.googletagmanager.com/gtag/js?id=G-914SDJ7S2Z"></script>
+  <script>window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag('js', new Date()); gtag('config', 'G-914SDJ7S2Z');</script>
 </body>
 
 </html>

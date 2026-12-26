@@ -20,10 +20,8 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://sunblock.app/og-preview.png">
   <link rel="preconnect" href="https://api.open-meteo.com" crossorigin>
-  <link rel="preconnect" href="https://air-quality-api.open-meteo.com" crossorigin>
   <link rel="stylesheet" href="./sunblock.css">
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-914SDJ7S2Z"></script>
-  <script>window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag('js', new Date()); gtag('config', 'G-914SDJ7S2Z');</script>
+  <link rel="modulepreload" href="./sunblock-core.js">
 </head>
 
 <body>
@@ -489,6 +487,14 @@
       inspectorClose.addEventListener("click", closeEventInspector);
     }
 
+    if (!supportsNativePopover && inspector) {
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && inspector.classList.contains("is-open")) {
+          closeEventInspector();
+        }
+      });
+    }
+
     function intervalsOverlap(aTop, aBottom, bTop, bBottom) {
       return aTop < bBottom && bTop < aBottom;
     }
@@ -552,7 +558,17 @@
               ? ` · AQI ${summary.aqiMax}`
               : "";
             const fullText = `${summary.high}${unit} / ${summary.low}${unit}${sunPart}${aqiPart}`;
-            allDayEl.textContent = fullText;
+            allDayEl.textContent = "";
+            allDayEl.append(document.createTextNode(`${summary.high}${unit}/${summary.low}${unit}`));
+            if (sunPart) {
+              const sunSpan = document.createElement("span");
+              sunSpan.className = "allday-sun";
+              sunSpan.textContent = sunPart;
+              allDayEl.append(sunSpan);
+            }
+            if (aqiPart) {
+              allDayEl.append(document.createTextNode(aqiPart));
+            }
             allDayEl.title = fullText;
           } else {
             allDayEl.textContent = "—";
@@ -623,11 +639,19 @@
           return { ...ev, topPct, bottomPct: topPct + cardHeightPct };
         });
 
-        // Reverse pass so late-evening stacked events never overlap at the bottom edge
+        // Reverse pass so late-evening stacked events stay inside the grid,
+        // followed by a bounded forward pass so top-clamped items never overlap each other.
         for (let k = positionedWeather.length - 2; k >= 0; k--) {
           const maxAllowedTop = positionedWeather[k + 1].topPct - cardHeightPct - 1.5;
           if (positionedWeather[k].topPct > maxAllowedTop) {
             positionedWeather[k].topPct = Math.max(0, maxAllowedTop);
+            positionedWeather[k].bottomPct = positionedWeather[k].topPct + cardHeightPct;
+          }
+        }
+        for (let k = 1; k < positionedWeather.length; k++) {
+          const minTop = positionedWeather[k - 1].topPct + cardHeightPct + 1.5;
+          if (positionedWeather[k].topPct < minTop) {
+            positionedWeather[k].topPct = Math.min(100 - cardHeightPct, minTop);
             positionedWeather[k].bottomPct = positionedWeather[k].topPct + cardHeightPct;
           }
         }
@@ -672,15 +696,19 @@
           const textEl = document.createElement("span");
           textEl.className = "event-sunblock-text";
           // Explicitly show clock time if clamped outside 8 AM – 8 PM so nighttime "Now" never reads as 8 AM
+          const clockFull = formatClockFromIso(ev.isoStart);
           const displaySummary = collides
             ? ev.summary.replace(" AM", "a").replace(" PM", "p")
             : ev.summary;
           if (ev.outOfWindow) {
-            const clock = formatClockFromIso(ev.isoStart).replace(" AM", "a").replace(" PM", "p");
+            const clock = clockFull.replace(" AM", "a").replace(" PM", "p");
             textEl.textContent = `${clock} · ${displaySummary}`;
           } else {
             textEl.textContent = displaySummary;
           }
+          const fullLabel = `${clockFull ? `${clockFull} · ` : ""}${ev.summary}`;
+          btn.title = fullLabel;
+          btn.setAttribute("aria-label", fullLabel);
           btn.appendChild(textEl);
           btn.addEventListener("click", () => openEventInspector(ev));
           container.appendChild(btn);
@@ -800,6 +828,8 @@
         li.append(nameSpan, subSpan);
         li.addEventListener("mousedown", (e) => {
           e.preventDefault();
+        });
+        li.addEventListener("click", () => {
           applyLocation(item);
           closeLocationSearch(true);
         });
@@ -1073,6 +1103,8 @@
 
     init();
   </script>
+  <script async fetchpriority="low" src="https://www.googletagmanager.com/gtag/js?id=G-914SDJ7S2Z"></script>
+  <script>window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag('js', new Date()); gtag('config', 'G-914SDJ7S2Z');</script>
 </body>
 
 </html>

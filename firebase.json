@@ -3,9 +3,12 @@
     "public": ".",
     "ignore": [
       "firebase.json",
+      "README.md",
       "**/.*",
-      "**/node_modules/**",
-      "README.md"
+      "**/.git/**",
+      "**/.github/**",
+      "**/.firebase/**",
+      "**/node_modules/**"
     ],
     "headers": [
       {
@@ -28,6 +31,12 @@
         ]
       },
       {
+        "source": "/",
+        "headers": [
+          { "key": "Cache-Control", "value": "public, max-age=300, stale-while-revalidate=3600" }
+        ]
+      },
+      {
         "source": "**/*.html",
         "headers": [
           { "key": "Cache-Control", "value": "public, max-age=300, stale-while-revalidate=3600" }
@@ -36,9 +45,23 @@
     ],
     "rewrites": [
       {
+        "source": "/cal",
+        "run": {
+          "serviceId": "cal",
+          "region": "us-central1"
+        }
+      },
+      {
         "source": "/cal/**",
         "run": {
           "serviceId": "cal",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/tide",
+        "run": {
+          "serviceId": "tide",
           "region": "us-central1"
         }
       },
