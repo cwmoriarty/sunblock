@@ -486,14 +486,115 @@ function uvCategory(uv) {
   return "Low";
 }
 
+function cleanZero(n) {
+  return Object.is(n, -0) || n === 0 ? 0 : n;
+}
+
+function isUsCoordinates(lat, lon) {
+  return Number.isFinite(lat) && Number.isFinite(lon) &&
+    lat >= 17 && lat <= 72 && lon >= -180 && lon <= -64;
+}
+
+function wmoji(code, isDay = 1) {
+  if (Number(isDay) === 0) {
+    if (code === 0 || code === 1) return "🌙";
+    if (code === 2) return "☁️";
+  }
+  return WMO_INFO[code]?.emoji || "";
+}
+
+function wmoLabel(code, isDay = 1) {
+  if (Number(isDay) === 0 && code === 0) return "Clear night";
+  return WMO_INFO[code]?.label || "Forecast";
+}
+
+function compactClock(clockStr) {
+  return String(clockStr || "").replace(" AM", "a").replace(" PM", "p");
+}
+
 function formatDaylightDuration(sunriseIso, sunsetIso) {
   if (typeof sunriseIso !== "string" || typeof sunsetIso !== "string") return "";
-  const m1 = sunriseIso.match(/T(\d{2}):(\d{2})/);
-  const m2 = sunsetIso.match(/T(\d{2}):(\d{2})/);
+  const m1 = sunriseIso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  const m2 = sunsetIso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
   if (!m1 || !m2) return "";
-  const mins = (parseInt(m2[1], 10) * 60 + parseInt(m2[2], 10)) - (parseInt(m1[1], 10) * 60 + parseInt(m1[2], 10));
+  const t1 = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]), Number(m1[4]), Number(m1[5]));
+  const t2 = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]), Number(m2[4]), Number(m2[5]));
+  let mins = Math.round((t2 - t1) / 60000);
+  if (mins < 0) mins += 1440;
   if (mins <= 0 || mins >= 1440) return "";
   return `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m`;
+}
+
+const NWS_SEVERITY_RANK = { Extreme: 3, Severe: 2, Moderate: 1 };
+
+function formatDateInTimezoneIso(dateObj, timeZone) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false
+    }).formatToParts(dateObj);
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    const h = String(Number(map.hour) % 24).padStart(2, "0");
+    if (map.year && map.month && map.day) {
+      return `${map.year}-${map.month}-${map.day}T${h}:${map.minute}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return dateObj.toISOString().slice(0, 16);
+}
+
+function normalizeClientNwsAlerts(alertData, timeZone) {
+  const features = Array.isArray(alertData?.features) ? alertData.features : [];
+  const seen = new Set();
+  const candidates = [];
+
+  for (const f of features) {
+    const p = f?.properties;
+    if (!p || !p.event) continue;
+    if (p.status && p.status !== "Actual") continue;
+    const rank = NWS_SEVERITY_RANK[p.severity] || 0;
+    if (rank <= 0) continue;
+    const eventName = String(p.event).replace(/[\r\n\t]+/g, " ").trim().slice(0, 80);
+    if (!eventName || seen.has(eventName)) continue;
+
+    const startDate = new Date(p.onset || p.effective || "");
+    const endDate = new Date(p.ends || p.expires || "");
+    if (!Number.isFinite(startDate.getTime())) continue;
+    const endMs = Number.isFinite(endDate.getTime()) && endDate.getTime() > startDate.getTime()
+      ? endDate.getTime()
+      : startDate.getTime() + 3600000;
+
+    seen.add(eventName);
+    const isoStart = formatDateInTimezoneIso(startDate, timeZone);
+    const isoEnd = formatDateInTimezoneIso(new Date(endMs), timeZone);
+    const headline = String(p.headline || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 220);
+    const instruction = String(p.instruction || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 260);
+    const sender = String(p.senderName || "National Weather Service").replace(/[\r\n\t]+/g, " ").trim().slice(0, 80);
+
+    candidates.push({
+      rank,
+      event: {
+        kind: "alert",
+        isoStart,
+        isoEnd,
+        summary: `⚠️ ${eventName}`,
+        description: [`${p.severity} · ${headline || eventName}`, instruction, `Source: ${sender} (NOAA/NWS)`].filter(Boolean).join("\n"),
+        severity: p.severity,
+        condition: eventName
+      }
+    });
+  }
+
+  return candidates
+    .sort((a, b) => b.rank - a.rank || a.event.isoStart.localeCompare(b.event.isoStart))
+    .slice(0, 3)
+    .map((c) => c.event);
 }
 
 function formatCompactHour(isoStr) {
@@ -553,7 +654,7 @@ function findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) {
     const idealTemp = tempUnit === "°C" ? 21 : 70;
     const tempPenalty = Math.abs(temp - idealTemp) * (tempUnit === "°C" ? 1.8 : 1);
     const windPenalty = wind >= windThreshold ? 25 : wind * 0.5;
-    scored.push({ i, temp, score: 100 - tempPenalty - windPenalty - pProb * 0.4 });
+    scored.push({ i, temp, score: 100 - tempPenalty - windPenalty - pProb * 0.4, code: hourly.weather_code?.[i] });
   }
   if (scored.length < 2) return "";
   let bestStart = 0;
@@ -574,9 +675,11 @@ function findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) {
   const startClock = formatClockFromIso(hourly.time[slice[0].i]);
   const endIdx = slice[slice.length - 1].i + 1;
   const endClock = hourly.time[endIdx] ? formatClockFromIso(hourly.time[endIdx]) : formatClockFromIso(hourly.time[slice[slice.length - 1].i]);
-  const minT = Math.round(Math.min(...slice.map((x) => x.temp)));
-  const maxT = Math.round(Math.max(...slice.map((x) => x.temp)));
-  return `${startClock} – ${endClock} (${minT === maxT ? `${maxT}${tempUnit}` : `${minT}–${maxT}${tempUnit}`}, dry)`;
+  const minT = cleanZero(Math.round(Math.min(...slice.map((x) => x.temp))));
+  const maxT = cleanZero(Math.round(Math.max(...slice.map((x) => x.temp))));
+  const sunnyHours = slice.filter((x) => x.code === 0 || x.code === 1).length;
+  const skyWord = sunnyHours >= Math.ceil(slice.length / 2) ? "sunny" : "dry";
+  return `${startClock} – ${endClock} (${minT === maxT ? `${maxT}${tempUnit}` : `${minT}–${maxT}${tempUnit}`}, ${skyWord})`;
 }
 
 // DST-safe 14-day weather model builder matching functions/sunblock.js
@@ -585,6 +688,7 @@ export function buildClientWeatherModel(forecastData, options = {}) {
     minUV = 3,
     includeAqi = false,
     aqiData = null,
+    alertsData = null,
     includeNow = true,
     includePrecip = true,
     includeWind = false,
@@ -592,6 +696,7 @@ export function buildClientWeatherModel(forecastData, options = {}) {
     maxDays = 14
   } = options;
 
+  const tz = forecastData.timezone || "UTC";
   const tempUnit = forecastData.current_units?.temperature_2m || "°F";
   const rawWindUnit = forecastData.current_units?.wind_speed_10m || "mph";
   const windUnit = rawWindUnit === "mp/h" ? "mph" : rawWindUnit;
@@ -603,27 +708,35 @@ export function buildClientWeatherModel(forecastData, options = {}) {
   const dailySummary = [];
 
   if (includeNow && forecastData.current?.time) {
-    const curTemp = Math.round(forecastData.current.temperature_2m);
+    const curTemp = cleanZero(Math.round(forecastData.current.temperature_2m));
     const code = forecastData.current.weather_code;
-    const info = WMO_INFO[code] || { emoji: "", label: "Current" };
-    const feels = Number.isFinite(forecastData.current.apparent_temperature) ? Math.round(forecastData.current.apparent_temperature) : null;
+    const curIsDay = forecastData.current.is_day !== undefined ? Number(forecastData.current.is_day) : 1;
+    const curEmoji = wmoji(code, curIsDay);
+    const curLabel = wmoLabel(code, curIsDay);
+    const feels = Number.isFinite(forecastData.current.apparent_temperature) ? cleanZero(Math.round(forecastData.current.apparent_temperature)) : null;
     const wind = Number.isFinite(forecastData.current.wind_speed_10m) ? Math.round(forecastData.current.wind_speed_10m) : null;
-    const parts = [info.label];
+    const parts = [curLabel];
     if (feels !== null) parts.push(`Feels like ${feels}${tempUnit}`);
     if (wind !== null) parts.push(`Wind ${wind} ${windUnit}`);
 
     events.push({
       kind: "now",
       isoStart: forecastData.current.time,
-      summary: `Now ${curTemp}${tempUnit} ${info.emoji}`.trim(),
+      summary: `Now ${curTemp}${tempUnit} ${curEmoji}`.trim(),
       description: parts.join(" · "),
       temp: curTemp,
       feelsLike: feels,
       wind,
       windUnit,
       unit: tempUnit,
-      condition: info.label
+      condition: curLabel
     });
+  }
+
+  if (alertsData) {
+    for (const alertEv of normalizeClientNwsAlerts(alertsData, tz)) {
+      events.push(alertEv);
+    }
   }
 
   const buckets = new Map();
@@ -754,14 +867,14 @@ export function buildClientWeatherModel(forecastData, options = {}) {
 
     let briefing = null;
     if (foundDaytime) {
-      const roundedMax = Math.round(maxTemp);
-      const roundedMin = Math.round(minTemp);
+      const roundedMax = cleanZero(Math.round(maxTemp));
+      const roundedMin = cleanZero(Math.round(minTemp));
       const warmCode = hourly.weather_code?.[warmestIdx];
       const bannerEmoji = peakPrecipIdx >= 0
         ? (WMO_INFO[hourly.weather_code?.[peakPrecipIdx]]?.emoji || "☔")
         : (WMO_INFO[warmCode]?.emoji || "☀️");
-      const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx]) ? Math.round(hourly.apparent_temperature[warmestIdx]) : null;
-      const coldFeels = Number.isFinite(hourly.apparent_temperature?.[coldestIdx]) ? Math.round(hourly.apparent_temperature[coldestIdx]) : null;
+      const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx]) ? cleanZero(Math.round(hourly.apparent_temperature[warmestIdx])) : null;
+      const coldFeels = Number.isFinite(hourly.apparent_temperature?.[coldestIdx]) ? cleanZero(Math.round(hourly.apparent_temperature[coldestIdx])) : null;
       const uvClock = peakUvIdx >= 0 ? formatClockFromIso(times[peakUvIdx]) : "";
 
       const outlookRows = [];
@@ -770,16 +883,19 @@ export function buildClientWeatherModel(forecastData, options = {}) {
         const hm = typeof tStr === "string" ? tStr.match(/T(\d{2}):/) : null;
         const hr = hm ? parseInt(hm[1], 10) : -1;
         if (hr >= 8 && hr <= 20 && hr % 2 === 0 && Number.isFinite(hourly.temperature_2m?.[i])) {
-          const tVal = Math.round(hourly.temperature_2m[i]);
-          const em = WMO_INFO[hourly.weather_code?.[i]]?.emoji || "•";
+          const tVal = cleanZero(Math.round(hourly.temperature_2m[i]));
+          const em = wmoji(hourly.weather_code?.[i], hourly.is_day?.[i]) || "•";
           const pP = Math.round(Number(hourly.precipitation_probability?.[i] ?? 0));
           const wS = Math.round(Number(hourly.wind_speed_10m?.[i] ?? 0));
           outlookRows.push(`${formatCompactHour(tStr)}  ${tVal}${tempUnit} ${em} · ${pP >= 30 ? `${pP}% precip` : `${wS} ${windUnit}`}`);
         }
       }
 
+      const highLine = roundedMax === roundedMin
+        ? `Steady ${roundedMax}${tempUnit}${warmFeels !== null ? ` (feels ${warmFeels}${tempUnit})` : ""}`
+        : `High ${roundedMax}${tempUnit}${warmFeels !== null ? ` (feels ${warmFeels}${tempUnit})` : ""} · Low ${roundedMin}${tempUnit}${coldFeels !== null ? ` (feels ${coldFeels}${tempUnit})` : ""}`;
       const briefLines = [
-        `High ${roundedMax}${tempUnit}${warmFeels !== null ? ` (feels ${warmFeels}${tempUnit})` : ""} · Low ${roundedMin}${tempUnit}${coldFeels !== null ? ` (feels ${coldFeels}${tempUnit})` : ""}`,
+        highLine,
         [
           dayPrecipProbMax > 0 ? `Precip ${dayPrecipProbMax}%${dayPrecipSum > 0 ? ` (${dayPrecipSum.toFixed(2)} ${precipUnit})` : ""}` : "Dry (0% precip)",
           dayMaxWind > 0 ? `Wind up to ${Math.round(dayMaxWind)} ${windUnit}${dayMaxWindDir ? ` ${dayMaxWindDir}` : ""}${dayMaxGust > dayMaxWind + 5 ? ` (gusts ${Math.round(dayMaxGust)})` : ""}` : ""
@@ -793,18 +909,19 @@ export function buildClientWeatherModel(forecastData, options = {}) {
         outlookRows.length > 0 ? `\nHourly outlook:\n${outlookRows.join("\n")}` : ""
       ].filter(Boolean);
 
+      const titleSpan = roundedMax === roundedMin ? `${roundedMax}°` : `${roundedMax}° / ${roundedMin}°`;
       briefing = {
         kind: "allday",
         isoStart: `${dateIso}T00:00`,
-        summary: `${bannerEmoji} ${roundedMax}° / ${roundedMin}° Daily Briefing`,
+        summary: `${bannerEmoji} ${titleSpan} Daily Briefing`,
         description: briefLines.join("\n")
       };
     }
 
     dailySummary.push({
       date: dateIso,
-      high: foundDaytime ? Math.round(maxTemp) : null,
-      low: foundDaytime ? Math.round(minTemp) : null,
+      high: foundDaytime ? cleanZero(Math.round(maxTemp)) : null,
+      low: foundDaytime ? cleanZero(Math.round(minTemp)) : null,
       sunrise,
       sunset,
       daylight,
@@ -816,11 +933,14 @@ export function buildClientWeatherModel(forecastData, options = {}) {
     });
 
     if (foundDaytime) {
+      const roundedMax = cleanZero(Math.round(maxTemp));
+      const roundedMin = cleanZero(Math.round(minTemp));
       const warmCode = hourly.weather_code?.[warmestIdx];
       const warmInfo = WMO_INFO[warmCode] || { emoji: "", label: "Forecast" };
       const peakUvClock = peakUvIdx >= 0 ? formatClockFromIso(times[peakUvIdx]) : "";
-      const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx]) ? Math.round(hourly.apparent_temperature[warmestIdx]) : null;
+      const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx]) ? cleanZero(Math.round(hourly.apparent_temperature[warmestIdx])) : null;
       const warmWind = Number.isFinite(hourly.wind_speed_10m?.[warmestIdx]) ? Math.round(hourly.wind_speed_10m[warmestIdx]) : null;
+      const warmDir = compassDirection(hourly.wind_direction_10m?.[warmestIdx]);
       const warmDesc = [`Daytime high · ${warmInfo.label}`];
       if (warmFeels !== null) warmDesc.push(`Feels like ${warmFeels}${tempUnit}`);
       if (roundedPeakUv > 0) {
@@ -828,16 +948,17 @@ export function buildClientWeatherModel(forecastData, options = {}) {
           ? `Peak UV ${roundedPeakUv} at ${peakUvClock}`
           : `UV index ${roundedPeakUv}`);
       }
-      if (warmWind !== null) warmDesc.push(`Wind ${warmWind} ${windUnit}`);
+      if (warmWind !== null) warmDesc.push(`Wind ${warmWind} ${windUnit}${warmDir ? ` ${warmDir}` : ""}`);
       if (sunrise && sunset) warmDesc.push(`Sun ${sunrise} – ${sunset}`);
+      if (bestWindow) warmDesc.push(`Best window: ${bestWindow}`);
 
       const uvSuffix = roundedPeakUv >= minUV ? ` · UV ${roundedPeakUv}` : "";
       events.push({
         kind: "warm",
         isoStart: times[warmestIdx],
-        summary: `↑ ${Math.round(maxTemp)}${tempUnit} ${warmInfo.emoji}${uvSuffix}`.replace(/\s+/g, " ").trim(),
+        summary: `↑ ${roundedMax}${tempUnit} ${warmInfo.emoji}${uvSuffix}`.replace(/\s+/g, " ").trim(),
         description: warmDesc.join(" · "),
-        temp: Math.round(maxTemp),
+        temp: roundedMax,
         uv: roundedPeakUv,
         unit: tempUnit,
         condition: warmInfo.label,
@@ -845,22 +966,23 @@ export function buildClientWeatherModel(forecastData, options = {}) {
         sunset
       });
 
-      if (coldestIdx !== warmestIdx) {
+      if (coldestIdx !== warmestIdx && roundedMin !== roundedMax) {
         const coldCode = hourly.weather_code?.[coldestIdx];
         const coldInfo = WMO_INFO[coldCode] || { emoji: "", label: "Forecast" };
-        const coldFeels = Number.isFinite(hourly.apparent_temperature?.[coldestIdx]) ? Math.round(hourly.apparent_temperature[coldestIdx]) : null;
+        const coldFeels = Number.isFinite(hourly.apparent_temperature?.[coldestIdx]) ? cleanZero(Math.round(hourly.apparent_temperature[coldestIdx])) : null;
         const coldWind = Number.isFinite(hourly.wind_speed_10m?.[coldestIdx]) ? Math.round(hourly.wind_speed_10m[coldestIdx]) : null;
+        const coldDir = compassDirection(hourly.wind_direction_10m?.[coldestIdx]);
         const coldDesc = [`Daytime low · ${coldInfo.label}`];
         if (coldFeels !== null) coldDesc.push(`Feels like ${coldFeels}${tempUnit}`);
-        if (coldWind !== null) coldDesc.push(`Wind ${coldWind} ${windUnit}`);
+        if (coldWind !== null) coldDesc.push(`Wind ${coldWind} ${windUnit}${coldDir ? ` ${coldDir}` : ""}`);
         if (sunrise && sunset) coldDesc.push(`Sun ${sunrise} – ${sunset}`);
 
         events.push({
           kind: "cold",
           isoStart: times[coldestIdx],
-          summary: `↓ ${Math.round(minTemp)}${tempUnit} ${coldInfo.emoji}`.replace(/\s+/g, " ").trim(),
+          summary: `↓ ${roundedMin}${tempUnit} ${coldInfo.emoji}`.replace(/\s+/g, " ").trim(),
           description: coldDesc.join(" · "),
-          temp: Math.round(minTemp),
+          temp: roundedMin,
           unit: tempUnit,
           condition: coldInfo.label,
           sunrise,
@@ -939,8 +1061,10 @@ const MAX_CLIENT_CACHE = 32;
 const WEATHER_LS_KEY = "sunblock_weather_swr_v1";
 const rawWeatherCache = new Map();
 const rawAqiCache = new Map();
+const rawNwsCache = new Map();
 const weatherInFlight = new Map();
 const aqiInFlight = new Map();
+const nwsInFlight = new Map();
 
 function setBoundedCache(map, key, value) {
   if (map.has(key)) map.delete(key);
@@ -949,7 +1073,7 @@ function setBoundedCache(map, key, value) {
 }
 
 export function getCachedWeatherPreview(params) {
-  const { lat, lon, units, minUV = 3, includeAqi = false, includeNow = true, includePrecip = true, includeWind = false, includeSun = false } = params;
+  const { lat, lon, units, minUV = 3, includeAqi = false, includeAlerts = true, includeNow = true, includePrecip = true, includeWind = false, includeSun = false } = params;
   const gridKey = `${lat.toFixed(1)},${lon.toFixed(1)}`;
   const mem = rawWeatherCache.get(gridKey);
   let metricData = mem && mem.hardExpiresAt > Date.now() ? mem.data : null;
@@ -963,10 +1087,12 @@ export function getCachedWeatherPreview(params) {
   if (!metricData) return null;
   const forecastData = units === "C" ? metricData : convertMetricForecastToImperial(metricData);
   const aqiData = includeAqi ? (rawAqiCache.get(gridKey)?.data || null) : null;
+  const alertsData = includeAlerts ? (rawNwsCache.get(gridKey)?.data || null) : null;
   return buildClientWeatherModel(forecastData, {
     minUV,
     includeAqi,
     aqiData,
+    alertsData,
     includeNow,
     includePrecip,
     includeWind,
@@ -982,6 +1108,7 @@ export async function fetchWeatherPreview(params, signal) {
     units,
     minUV = 3,
     includeAqi = false,
+    includeAlerts = true,
     includeNow = true,
     includePrecip = true,
     includeWind = false,
@@ -998,7 +1125,7 @@ export async function fetchWeatherPreview(params, signal) {
     let pending = weatherInFlight.get(gridKey);
     if (!pending) {
       // Always fetch metric once so switching °F <-> °C is instant (0 network requests)
-      const omUrl = `https://api.open-meteo.com/v1/forecast?latitude=${gridLat}&longitude=${gridLon}&forecast_days=14&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,wind_gusts_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m&daily=sunrise,sunset,precipitation_sum,precipitation_probability_max&wind_speed_unit=kmh&precipitation_unit=mm&timezone=auto`;
+      const omUrl = `https://api.open-meteo.com/v1/forecast?latitude=${gridLat}&longitude=${gridLon}&forecast_days=14&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_gusts_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m&daily=sunrise,sunset,precipitation_sum,precipitation_probability_max&wind_speed_unit=kmh&precipitation_unit=mm&timezone=auto`;
       pending = fetchWithTimeout(omUrl, 6500)
         .then((res) => {
           if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
@@ -1040,13 +1167,36 @@ export async function fetchWeatherPreview(params, signal) {
     return data;
   };
 
-  const [{ data: metricData, source }, aqiData] = await Promise.all([getWeather(), getAqi()]);
+  const getNwsAlerts = async () => {
+    if (!includeAlerts || !isUsCoordinates(lat, lon)) return null;
+    const cached = rawNwsCache.get(gridKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
+    let pending = nwsInFlight.get(gridKey);
+    if (!pending) {
+      const nwsUrl = `https://api.weather.gov/alerts/active?point=${gridLat},${gridLon}`;
+      pending = fetchWithTimeout(nwsUrl, 3000)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data) setBoundedCache(rawNwsCache, gridKey, { data, expiresAt: Date.now() + 15 * 60 * 1000 });
+          return data;
+        })
+        .catch(() => null)
+        .finally(() => nwsInFlight.delete(gridKey));
+      nwsInFlight.set(gridKey, pending);
+    }
+    const data = await pending;
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return data;
+  };
+
+  const [{ data: metricData, source }, aqiData, alertsData] = await Promise.all([getWeather(), getAqi(), getNwsAlerts()]);
   const forecastData = units === "C" ? metricData : convertMetricForecastToImperial(metricData);
 
   const model = buildClientWeatherModel(forecastData, {
     minUV,
     includeAqi,
     aqiData,
+    alertsData,
     includeNow,
     includePrecip,
     includeWind,

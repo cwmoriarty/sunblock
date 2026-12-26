@@ -1,21 +1,23 @@
 @layer base, components, utilities;
 
 :root {
-  --bg-light: #ffffff;
+  --bg-light: #fbfbf9;
   --bg-dark: #141416;
   --surface-light: #ffffff;
   --surface-dark: #1c1c1e;
-  --toolbar-light: #f5f5f7;
-  --toolbar-dark: #262629;
-  --gutter-light: #fbfbfd;
+  --toolbar-light: #f3f2ee;
+  --toolbar-dark: #252528;
+  --toolbar-grad-light: linear-gradient(180deg, #faf9f6 0%, #efeee9 100%);
+  --toolbar-grad-dark: linear-gradient(180deg, #2b2b2f 0%, #222225 100%);
+  --gutter-light: #fafaf7;
   --gutter-dark: #18181a;
-  --raised-light: #f2f2f7;
+  --raised-light: #f0efe9;
   --raised-dark: #2c2c2e;
   --seg-active-light: #ffffff;
   --seg-active-dark: #48484a;
-  --border-light: #d1d1d6;
+  --border-light: #cfcec8;
   --border-dark: #38383a;
-  --grid-light: #efeff4;
+  --grid-light: #ecebe4;
   --grid-dark: #2c2c2e;
   --control-border-light: #8e8e93;
   --control-border-dark: #636366;
@@ -23,12 +25,12 @@
   --text-dark: #f5f5f7;
   --text-sec-light: #515154;
   --text-sec-dark: #aeaeb2;
-  --text-muted-light: #6e6e73;
+  --text-muted-light: #68686d;
   --text-muted-dark: #98989d;
-  --apple-red-light: #d70015;
+  --apple-red-light: #c80014;
   --apple-red-dark: #ff453a;
-  --apple-red-dot-light: #ff3b30;
-  --apple-red-dot-dark: #ff453a;
+  --apple-red-dot-light: #c80014;
+  --apple-red-dot-dark: #d9261c;
   --apple-blue-light: #0066cc;
   --apple-blue-dark: #0a84ff;
   --accent-light: #2d6a4f;
@@ -41,8 +43,8 @@
   --accent-ink-dark: #0c1f17;
   --border-strong-light: #8e8e93;
   --border-strong-dark: #636366;
-  --libleft-fade-solid-light: rgba(255, 255, 255, 0.96);
-  --libleft-fade-mid-light: rgba(255, 255, 255, 0.72);
+  --libleft-fade-solid-light: rgba(251, 251, 249, 0.96);
+  --libleft-fade-mid-light: rgba(251, 251, 249, 0.72);
   --libleft-fade-solid-dark: rgba(20, 20, 22, 0.96);
   --libleft-fade-mid-dark: rgba(20, 20, 22, 0.72);
 
@@ -86,11 +88,16 @@
   --ev-aqi-bg-dark: rgba(232, 121, 249, 0.22);
   --ev-aqi-text-light: #701a75;
   --ev-aqi-text-dark: #f5d0fe;
+  --ev-alert-bg-light: rgba(200, 0, 20, 0.13);
+  --ev-alert-bg-dark: rgba(255, 69, 58, 0.24);
+  --ev-alert-text-light: #8f0010;
+  --ev-alert-text-dark: #ffd0cd;
 
   /* Active semantic tokens (fallback for browsers without light-dark()) */
   --bg: var(--bg-light);
   --surface: var(--surface-light);
   --toolbar: var(--toolbar-light);
+  --toolbar-grad: var(--toolbar-grad-light);
   --gutter: var(--gutter-light);
   --raised: var(--raised-light);
   --seg-active: var(--seg-active-light);
@@ -130,7 +137,9 @@
   --ev-coral-text: var(--ev-coral-text-light);
   --ev-aqi-bg: var(--ev-aqi-bg-light);
   --ev-aqi-text: var(--ev-aqi-text-light);
-  --shadow-window: 0 6px 24px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.05);
+  --ev-alert-bg: var(--ev-alert-bg-light);
+  --ev-alert-text: var(--ev-alert-text-light);
+  --shadow-window: 0 8px 26px rgba(24, 24, 20, 0.08), 0 1px 2px rgba(24, 24, 20, 0.06);
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --font-sans: -apple-system, BlinkMacSystemFont, Helvetica, Geneva, sans-serif;
@@ -145,6 +154,7 @@
     --bg: var(--bg-dark);
     --surface: var(--surface-dark);
     --toolbar: var(--toolbar-dark);
+    --toolbar-grad: var(--toolbar-grad-dark);
     --gutter: var(--gutter-dark);
     --raised: var(--raised-dark);
     --seg-active: var(--seg-active-dark);
@@ -184,7 +194,9 @@
     --ev-coral-text: var(--ev-coral-text-dark);
     --ev-aqi-bg: var(--ev-aqi-bg-dark);
     --ev-aqi-text: var(--ev-aqi-text-dark);
-    --shadow-window: none;
+    --ev-alert-bg: var(--ev-alert-bg-dark);
+    --ev-alert-text: var(--ev-alert-text-dark);
+    --shadow-window: 0 10px 30px rgba(0, 0, 0, 0.45);
     --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55);
   }
 }
@@ -233,6 +245,8 @@
     --ev-coral-text: light-dark(var(--ev-coral-text-light), var(--ev-coral-text-dark));
     --ev-aqi-bg: light-dark(var(--ev-aqi-bg-light), var(--ev-aqi-bg-dark));
     --ev-aqi-text: light-dark(var(--ev-aqi-text-light), var(--ev-aqi-text-dark));
+    --ev-alert-bg: light-dark(var(--ev-alert-bg-light), var(--ev-alert-bg-dark));
+    --ev-alert-text: light-dark(var(--ev-alert-text-light), var(--ev-alert-text-dark));
   }
 }
 
@@ -604,8 +618,9 @@
     align-items: center;
     justify-content: space-between;
     padding: 0.5rem 0.75rem;
-    background: var(--toolbar);
+    background: var(--toolbar-grad);
     border-bottom: 1px solid var(--border);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
     gap: 0.5rem 0.75rem;
     flex-wrap: wrap;
   }
@@ -845,7 +860,14 @@
 
   button.allday-cell:not(:disabled) {
     cursor: pointer;
+    position: relative;
     transition: background-color 120ms var(--ease), color 120ms var(--ease);
+    background: var(--raised);
+    color: var(--text-sec);
+    margin: 0.1875rem 0.25rem;
+    padding: 0.0625rem 0.375rem;
+    border-radius: 0.25rem;
+    line-height: 1.375rem;
   }
 
   button.allday-cell:not(:disabled):hover {
@@ -1019,6 +1041,13 @@
     border-inline-start-color: #c026d3;
     background: var(--ev-aqi-bg);
     color: var(--ev-aqi-text);
+  }
+
+  .cal-event-sunblock[data-kind="alert"] {
+    border-inline-start-color: var(--apple-red);
+    background: var(--ev-alert-bg);
+    color: var(--ev-alert-text);
+    font-weight: 600;
   }
 
   .cal-event-sunblock[data-kind="high"] {

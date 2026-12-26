@@ -257,7 +257,7 @@
     <div class="secondary-links">
       <a id="outlookCalLink" href="" target="_blank" rel="noopener">Outlook</a>
       <span aria-hidden="true">·</span>
-      <button type="button" id="showUrlAction" class="text-action">Copy webcal URL</button>
+      <button type="button" id="showUrlAction" class="text-action">Copy calendar URL</button>
       <span aria-hidden="true">·</span>
       <a id="downloadIcsLink" href="" download="sunblock-tides.ics">Download .ics</a>
       <span aria-hidden="true">·</span>
@@ -317,7 +317,8 @@
       includeNow: true,
       country: "US",
       dayOffset: 0,
-      resolved: false
+      resolved: false,
+      persistPrefs: true
     };
 
     let allStations = [];
@@ -393,7 +394,7 @@
       outlookCalLink.href = buildOutlookSubscribeUrl(httpsUrl, calTitle);
       downloadIcsLink.href = httpsUrl;
 
-      if (state.resolved) {
+      if (state.resolved && state.persistPrefs) {
         saveState(STORAGE_KEY, {
           stationId: state.stationId,
           stationName: state.stationName,
@@ -664,17 +665,18 @@
       }
     }
 
-    function applyStation(station, { resetOffset = true } = {}) {
+    function applyStation(station, { resetOffset = true, persist = true } = {}) {
       state.stationId = station.id;
       state.stationName = formatStationDisplayName(station);
       if (station.tz) state.timezone = station.tz;
       state.distanceKm = Number.isFinite(station.distanceKm) ? station.distanceKm : null;
       if (resetOffset) state.dayOffset = 0;
       state.resolved = true;
+      state.persistPrefs = persist;
 
       stationLabel.textContent = state.stationName;
       const metaParts = [`NOAA Station ${state.stationId}`];
-      if (state.distanceKm !== null) {
+      if (state.distanceKm !== null && state.distanceKm > 0.05) {
         const miles = state.distanceKm * 0.621371;
         metaParts.push(state.units === "metric"
           ? `${state.distanceKm.toFixed(1)} km away`
@@ -981,7 +983,7 @@
 
       if (qId && /^[A-Za-z0-9_-]{1,20}$/.test(qId)) {
         const initialTz = state.timezone;
-        applyStation({ id: qId, name: qLoc || `Station ${qId}`, tz: initialTz });
+        applyStation({ id: qId, name: qLoc || `Station ${qId}`, tz: initialTz }, { persist: false });
         allStations = await stationsPromise;
         const found = allStations.find((s) => s.id === qId);
         if (found) {
@@ -991,9 +993,9 @@
           const tzChanged = resolvedTz !== state.timezone;
           state.stationName = resolvedName;
           state.timezone = resolvedTz;
-          state.distanceKm = 0;
+          state.distanceKm = null;
           stationLabel.textContent = state.stationName;
-          stationMeta.textContent = `NOAA Station ${state.stationId} · 0.0 ${state.units === "metric" ? "km" : "mi"} away`;
+          stationMeta.textContent = `NOAA Station ${state.stationId}`;
           renderNearbyPills();
           syncLinksAndPersistence();
           if (tzChanged) {

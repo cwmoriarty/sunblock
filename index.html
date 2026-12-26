@@ -267,7 +267,7 @@
     <div class="secondary-links">
       <a id="outlookCalLink" href="" target="_blank" rel="noopener">Outlook</a>
       <span aria-hidden="true">·</span>
-      <button type="button" id="showUrlAction" class="text-action">Copy webcal URL</button>
+      <button type="button" id="showUrlAction" class="text-action">Copy calendar URL</button>
       <span aria-hidden="true">·</span>
       <a id="downloadIcsLink" href="" download="sunblock.ics">Download .ics</a>
       <span aria-hidden="true">·</span>
@@ -328,7 +328,8 @@
       includeNow: true,
       showSample: true,
       dayOffset: 0,
-      resolved: false
+      resolved: false,
+      persistPrefs: true
     };
 
     let currentModel = { dailySummary: [], events: [] };
@@ -407,7 +408,7 @@
       outlookCalLink.href = buildOutlookSubscribeUrl(httpsUrl, calTitle);
       downloadIcsLink.href = httpsUrl;
 
-      if (state.resolved) {
+      if (state.resolved && state.persistPrefs) {
         saveState(STORAGE_KEY, {
           name: state.name,
           lat: state.lat,
@@ -482,6 +483,9 @@
       const dateStr = ev.isoStart ? ev.isoStart.slice(0, 10) : "";
       if (ev.kind === "allday") {
         timeEl.textContent = `${dateStr} · All-day briefing`;
+      } else if (ev.kind === "alert") {
+        const endClock = formatClockFromIso(ev.isoEnd);
+        timeEl.textContent = `${dateStr}${clock ? ` ${clock}` : ""}${endClock ? ` – ${endClock}` : ""} · Official NWS Alert`;
       } else {
         const durText = ev.kind === "now" || ev.kind === "sun" ? "15 min" : "1 hour";
         timeEl.textContent = `${dateStr}${clock ? ` at ${clock}` : ""} · ${durText}`;
@@ -574,14 +578,17 @@
           if (summary && summary.high !== null && summary.low !== null) {
             const unit = model.tempUnit || `°${state.units}`;
             const sunPart = summary.sunrise && summary.sunset
-              ? ` · ${summary.sunrise.replace(" AM", "a")}–${summary.sunset.replace(" PM", "p")}`
+              ? ` · ${summary.sunrise.replace(" AM", "a").replace(" PM", "p")}–${summary.sunset.replace(" AM", "a").replace(" PM", "p")}`
               : "";
             const aqiPart = state.includeAqi && summary.aqiMax !== null
               ? ` · AQI ${summary.aqiMax}`
               : "";
-            const fullText = `${summary.high}${unit} / ${summary.low}${unit}${sunPart}${aqiPart}`;
+            const tempText = summary.high === summary.low
+              ? `${summary.high}${unit}`
+              : `${summary.high}${unit} / ${summary.low}${unit}`;
+            const fullText = `${tempText}${sunPart}${aqiPart}`;
             allDayEl.textContent = "";
-            allDayEl.append(document.createTextNode(`${summary.high}${unit} / ${summary.low}${unit}`));
+            allDayEl.append(document.createTextNode(tempText));
             if (sunPart) {
               const sunSpan = document.createElement("span");
               sunSpan.className = "allday-sun";
@@ -742,13 +749,14 @@
       }
     }
 
-    function applyLocation(loc, { autoUnit = false } = {}) {
+    function applyLocation(loc, { autoUnit = false, persist = true } = {}) {
       state.name = loc.name;
       state.lat = loc.lat;
       state.lon = loc.lon;
       state.country = (loc.country || "US").toUpperCase();
       state.dayOffset = 0;
       state.resolved = true;
+      state.persistPrefs = persist;
 
       if (autoUnit) {
         state.units = state.country === "US" ? "F" : "C";
@@ -1112,7 +1120,11 @@
           unitRadios.forEach((r) => { r.checked = r.value === state.units; });
         }
         applyUrlOptionOverrides(urlParams);
-        applyLocation({ name: qLoc || `${qLat.toFixed(2)}, ${qLon.toFixed(2)}`, lat: qLat, lon: qLon, country: qUnits === "C" ? "INTL" : "US" });
+        // Opening a shared city link previews without overwriting the user's saved home city
+        applyLocation(
+          { name: qLoc || `${qLat.toFixed(2)}, ${qLon.toFixed(2)}`, lat: qLat, lon: qLon, country: qUnits === "C" ? "INTL" : "US" },
+          { persist: false }
+        );
         return;
       }
 
