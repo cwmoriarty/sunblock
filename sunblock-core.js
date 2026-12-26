@@ -121,20 +121,58 @@ function isStateCoordinateMismatch(stateAbbr, lat, lon) {
   return lat < b.minLat || lat > b.maxLat || lon < b.minLon || lon > b.maxLon;
 }
 
+const REV_GEO_LS_KEY = "sunblock_revgeo_v1";
+
 export async function reverseGeocodeCoords(lat, lon) {
+  const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+  const cachedMap = loadSavedState(REV_GEO_LS_KEY) || {};
+  const cached = cachedMap[key];
+  if (cached && cached.expiresAt > Date.now() && cached.name) {
+    return { name: cached.name, lat, lon, country: cached.country || "US" };
+  }
+
+  const persist = (result) => {
+    const next = { ...cachedMap, [key]: { name: result.name, country: result.country, expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000 } };
+    const keys = Object.keys(next);
+    if (keys.length > 24) delete next[keys[0]];
+    saveState(REV_GEO_LS_KEY, next);
+    return result;
+  };
+
+  // Primary: BigDataCloud client-side reverse geocoder (built for browser apps, no 1 req/s Nominatim cap)
+  try {
+    const bdcRes = await fetchWithTimeout(
+      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&localityLanguage=en`,
+      4000
+    );
+    if (bdcRes.ok) {
+      const bdc = await bdcRes.json();
+      const city = bdc.city || bdc.locality || bdc.principalSubdivision || "";
+      const country = (bdc.countryCode || "US").toUpperCase();
+      const isoSub = bdc.principalSubdivisionCode ? bdc.principalSubdivisionCode.split("-")[1] : "";
+      const stateAbbr = formatRegionCode(bdc.principalSubdivision, isoSub, country);
+      if (city) {
+        const label = stateAbbr && stateAbbr !== city ? `${city}, ${stateAbbr}` : city;
+        return persist({ name: label, lat, lon, country });
+      }
+    }
+  } catch {
+    // Fall through to Nominatim
+  }
+
   const res = await fetchWithTimeout(
-    `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}`,
+    `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(3)}&lon=${lon.toFixed(3)}`,
     5000
   );
-  if (!res.ok) throw new Error(`Nominatim reverse failed: ${res.status}`);
+  if (!res.ok) throw new Error(`Reverse geocode failed: ${res.status}`);
   const geoData = await res.json();
   const addr = geoData.address || {};
   const city = addr.city || addr.town || addr.village || addr.municipality || addr.hamlet || addr.suburb || addr.county || "Your Location";
-  const country = addr.country_code ? addr.country_code.toUpperCase() : (addr.country === "United States" ? "US" : "US");
+  const country = addr.country_code ? addr.country_code.toUpperCase() : "US";
   const isoState = addr["ISO3166-2-lvl4"] ? addr["ISO3166-2-lvl4"].split("-")[1] : "";
   const stateAbbr = formatRegionCode(addr.state, isoState || addr.state_code, country);
   const label = stateAbbr ? `${city}, ${stateAbbr}` : city;
-  return { name: label, lat, lon, country };
+  return persist({ name: label, lat, lon, country });
 }
 
 export async function detectIpLocation() {
@@ -434,6 +472,113 @@ export function aqiCategory(aqi) {
   return { short: "Good", full: "Good" };
 }
 
+export function compassDirection(deg) {
+  if (!Number.isFinite(deg)) return "";
+  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  return dirs[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+}
+
+function uvCategory(uv) {
+  if (uv >= 11) return "Extreme";
+  if (uv >= 8) return "Very high";
+  if (uv >= 6) return "High";
+  if (uv >= 3) return "Moderate";
+  return "Low";
+}
+
+function formatDaylightDuration(sunriseIso, sunsetIso) {
+  if (typeof sunriseIso !== "string" || typeof sunsetIso !== "string") return "";
+  const m1 = sunriseIso.match(/T(\d{2}):(\d{2})/);
+  const m2 = sunsetIso.match(/T(\d{2}):(\d{2})/);
+  if (!m1 || !m2) return "";
+  const mins = (parseInt(m2[1], 10) * 60 + parseInt(m2[2], 10)) - (parseInt(m1[1], 10) * 60 + parseInt(m1[2], 10));
+  if (mins <= 0 || mins >= 1440) return "";
+  return `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m`;
+}
+
+function formatCompactHour(isoStr) {
+  if (typeof isoStr !== "string") return "";
+  const m = isoStr.match(/T(\d{2}):/);
+  if (!m) return "";
+  const h24 = parseInt(m[1], 10);
+  return `${String(h24 % 12 || 12).padStart(2, " ")} ${h24 >= 12 ? "PM" : "AM"}`;
+}
+
+export function convertMetricForecastToImperial(metricData) {
+  const cToF = (v) => (Number.isFinite(v) ? (v * 9) / 5 + 32 : v);
+  const kmhToMph = (v) => (Number.isFinite(v) ? v * 0.621371 : v);
+  const mmToIn = (v) => (Number.isFinite(v) ? v / 25.4 : v);
+  const mapArr = (arr, fn) => (Array.isArray(arr) ? arr.map(fn) : arr);
+
+  const cur = metricData.current
+    ? {
+        ...metricData.current,
+        temperature_2m: cToF(metricData.current.temperature_2m),
+        apparent_temperature: cToF(metricData.current.apparent_temperature),
+        wind_speed_10m: kmhToMph(metricData.current.wind_speed_10m),
+        wind_gusts_10m: kmhToMph(metricData.current.wind_gusts_10m)
+      }
+    : undefined;
+
+  const h = metricData.hourly || {};
+  const d = metricData.daily || {};
+  return {
+    ...metricData,
+    current_units: { ...(metricData.current_units || {}), temperature_2m: "°F", apparent_temperature: "°F", wind_speed_10m: "mph", wind_gusts_10m: "mph" },
+    hourly_units: { ...(metricData.hourly_units || {}), temperature_2m: "°F", apparent_temperature: "°F", wind_speed_10m: "mph", wind_gusts_10m: "mph", precipitation: "in" },
+    daily_units: { ...(metricData.daily_units || {}), precipitation_sum: "in" },
+    current: cur,
+    hourly: {
+      ...h,
+      temperature_2m: mapArr(h.temperature_2m, cToF),
+      apparent_temperature: mapArr(h.apparent_temperature, cToF),
+      wind_speed_10m: mapArr(h.wind_speed_10m, kmhToMph),
+      wind_gusts_10m: mapArr(h.wind_gusts_10m, kmhToMph),
+      precipitation: mapArr(h.precipitation, mmToIn)
+    },
+    daily: { ...d, precipitation_sum: mapArr(d.precipitation_sum, mmToIn) }
+  };
+}
+
+function findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) {
+  const scored = [];
+  for (const i of indices) {
+    if (Number(hourly.is_day?.[i]) !== 1) continue;
+    const temp = hourly.temperature_2m?.[i];
+    if (!Number.isFinite(temp)) continue;
+    const pProb = Number(hourly.precipitation_probability?.[i] ?? 0);
+    const pAmt = Number(hourly.precipitation?.[i] ?? 0);
+    const wind = Number(hourly.wind_speed_10m?.[i] ?? 0);
+    if (pProb >= 35 || pAmt > 0) continue;
+    const idealTemp = tempUnit === "°C" ? 21 : 70;
+    const tempPenalty = Math.abs(temp - idealTemp) * (tempUnit === "°C" ? 1.8 : 1);
+    const windPenalty = wind >= windThreshold ? 25 : wind * 0.5;
+    scored.push({ i, temp, score: 100 - tempPenalty - windPenalty - pProb * 0.4 });
+  }
+  if (scored.length < 2) return "";
+  let bestStart = 0;
+  let bestLen = 2;
+  let bestAvg = -Infinity;
+  for (let s = 0; s < scored.length; s++) {
+    for (const len of [3, 2]) {
+      if (s + len > scored.length) continue;
+      if (scored[s + len - 1].i - scored[s].i !== len - 1) continue;
+      let sum = 0;
+      for (let k = s; k < s + len; k++) sum += scored[k].score;
+      const avg = sum / len + (len === 3 ? 2 : 0);
+      if (avg > bestAvg) { bestAvg = avg; bestStart = s; bestLen = len; }
+    }
+  }
+  if (!Number.isFinite(bestAvg)) return "";
+  const slice = scored.slice(bestStart, bestStart + bestLen);
+  const startClock = formatClockFromIso(hourly.time[slice[0].i]);
+  const endIdx = slice[slice.length - 1].i + 1;
+  const endClock = hourly.time[endIdx] ? formatClockFromIso(hourly.time[endIdx]) : formatClockFromIso(hourly.time[slice[slice.length - 1].i]);
+  const minT = Math.round(Math.min(...slice.map((x) => x.temp)));
+  const maxT = Math.round(Math.max(...slice.map((x) => x.temp)));
+  return `${startClock} – ${endClock} (${minT === maxT ? `${maxT}${tempUnit}` : `${minT}–${maxT}${tempUnit}`}, dry)`;
+}
+
 // DST-safe 14-day weather model builder matching functions/sunblock.js
 export function buildClientWeatherModel(forecastData, options = {}) {
   const {
@@ -532,7 +677,12 @@ export function buildClientWeatherModel(forecastData, options = {}) {
     let peakPrecipAmt = 0;
     let peakPrecipIdx = -1;
     let peakWindSpeed = 0;
+    let peakWindGust = 0;
+    let peakWindDir = "";
     let peakWindIdx = -1;
+    let dayMaxWind = 0;
+    let dayMaxGust = 0;
+    let dayMaxWindDir = "";
     let peakAqi = -1;
     let peakPm25 = null;
     let peakAqiIdx = -1;
@@ -573,8 +723,14 @@ export function buildClientWeatherModel(forecastData, options = {}) {
         }
 
         const wSpd = Number(hourly.wind_speed_10m?.[i] ?? 0);
+        const wGust = Number(hourly.wind_gusts_10m?.[i] ?? 0);
+        const wDir = compassDirection(hourly.wind_direction_10m?.[i]);
+        if (wSpd > dayMaxWind) { dayMaxWind = wSpd; dayMaxWindDir = wDir; }
+        if (wGust > dayMaxGust) dayMaxGust = wGust;
         if (wSpd >= windThreshold && wSpd > peakWindSpeed) {
           peakWindSpeed = wSpd;
+          peakWindGust = wGust;
+          peakWindDir = wDir;
           peakWindIdx = i;
         }
 
@@ -590,7 +746,60 @@ export function buildClientWeatherModel(forecastData, options = {}) {
     const sunsetIso = daily.sunset?.[dIdx];
     const sunrise = formatClockFromIso(sunriseIso);
     const sunset = formatClockFromIso(sunsetIso);
+    const daylight = formatDaylightDuration(sunriseIso, sunsetIso);
     const roundedPeakUv = Math.round(peakUv);
+    const dayPrecipSum = Number(daily.precipitation_sum?.[dIdx] ?? 0);
+    const dayPrecipProbMax = Math.round(Number(daily.precipitation_probability_max?.[dIdx] ?? 0));
+    const bestWindow = foundDaytime ? findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) : "";
+
+    let briefing = null;
+    if (foundDaytime) {
+      const roundedMax = Math.round(maxTemp);
+      const roundedMin = Math.round(minTemp);
+      const warmCode = hourly.weather_code?.[warmestIdx];
+      const bannerEmoji = peakPrecipIdx >= 0
+        ? (WMO_INFO[hourly.weather_code?.[peakPrecipIdx]]?.emoji || "☔")
+        : (WMO_INFO[warmCode]?.emoji || "☀️");
+      const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx]) ? Math.round(hourly.apparent_temperature[warmestIdx]) : null;
+      const coldFeels = Number.isFinite(hourly.apparent_temperature?.[coldestIdx]) ? Math.round(hourly.apparent_temperature[coldestIdx]) : null;
+      const uvClock = peakUvIdx >= 0 ? formatClockFromIso(times[peakUvIdx]) : "";
+
+      const outlookRows = [];
+      for (const i of indices) {
+        const tStr = times[i];
+        const hm = typeof tStr === "string" ? tStr.match(/T(\d{2}):/) : null;
+        const hr = hm ? parseInt(hm[1], 10) : -1;
+        if (hr >= 8 && hr <= 20 && hr % 2 === 0 && Number.isFinite(hourly.temperature_2m?.[i])) {
+          const tVal = Math.round(hourly.temperature_2m[i]);
+          const em = WMO_INFO[hourly.weather_code?.[i]]?.emoji || "•";
+          const pP = Math.round(Number(hourly.precipitation_probability?.[i] ?? 0));
+          const wS = Math.round(Number(hourly.wind_speed_10m?.[i] ?? 0));
+          outlookRows.push(`${formatCompactHour(tStr)}  ${tVal}${tempUnit} ${em} · ${pP >= 30 ? `${pP}% precip` : `${wS} ${windUnit}`}`);
+        }
+      }
+
+      const briefLines = [
+        `High ${roundedMax}${tempUnit}${warmFeels !== null ? ` (feels ${warmFeels}${tempUnit})` : ""} · Low ${roundedMin}${tempUnit}${coldFeels !== null ? ` (feels ${coldFeels}${tempUnit})` : ""}`,
+        [
+          dayPrecipProbMax > 0 ? `Precip ${dayPrecipProbMax}%${dayPrecipSum > 0 ? ` (${dayPrecipSum.toFixed(2)} ${precipUnit})` : ""}` : "Dry (0% precip)",
+          dayMaxWind > 0 ? `Wind up to ${Math.round(dayMaxWind)} ${windUnit}${dayMaxWindDir ? ` ${dayMaxWindDir}` : ""}${dayMaxGust > dayMaxWind + 5 ? ` (gusts ${Math.round(dayMaxGust)})` : ""}` : ""
+        ].filter(Boolean).join(" · "),
+        [
+          roundedPeakUv > 0 ? `UV ${roundedPeakUv} (${uvCategory(roundedPeakUv)})${uvClock ? ` at ${uvClock}` : ""}${roundedPeakUv >= 6 ? " · SPF 30+" : ""}` : "",
+          dayMaxAqi >= 0 ? `US AQI up to ${Math.round(dayMaxAqi)} (${aqiCategory(Math.round(dayMaxAqi)).full})` : ""
+        ].filter(Boolean).join(" · "),
+        sunrise && sunset ? `Sun ${sunrise} – ${sunset}${daylight ? ` (${daylight})` : ""}` : "",
+        bestWindow ? `Best outdoor window: ${bestWindow}` : "",
+        outlookRows.length > 0 ? `\nHourly outlook:\n${outlookRows.join("\n")}` : ""
+      ].filter(Boolean);
+
+      briefing = {
+        kind: "allday",
+        isoStart: `${dateIso}T00:00`,
+        summary: `${bannerEmoji} ${roundedMax}° / ${roundedMin}° Daily Briefing`,
+        description: briefLines.join("\n")
+      };
+    }
 
     dailySummary.push({
       date: dateIso,
@@ -598,8 +807,11 @@ export function buildClientWeatherModel(forecastData, options = {}) {
       low: foundDaytime ? Math.round(minTemp) : null,
       sunrise,
       sunset,
+      daylight,
+      bestWindow,
+      briefing,
       peakUv: roundedPeakUv > 0 ? roundedPeakUv : null,
-      precipProbMax: Math.round(Number(daily.precipitation_probability_max?.[dIdx] ?? 0)),
+      precipProbMax: dayPrecipProbMax,
       aqiMax: dayMaxAqi >= 0 ? Math.round(dayMaxAqi) : null
     });
 
@@ -722,8 +934,9 @@ export function buildClientWeatherModel(forecastData, options = {}) {
   };
 }
 
-// Bounded caches + in-flight request coalescing so toggling UI options recomputes in <1ms.
+// Bounded caches + localStorage SWR + single-metric fetch so °F <-> °C and reloads run in <1 ms.
 const MAX_CLIENT_CACHE = 32;
+const WEATHER_LS_KEY = "sunblock_weather_swr_v1";
 const rawWeatherCache = new Map();
 const rawAqiCache = new Map();
 const weatherInFlight = new Map();
@@ -733,6 +946,33 @@ function setBoundedCache(map, key, value) {
   if (map.has(key)) map.delete(key);
   else if (map.size >= MAX_CLIENT_CACHE) map.delete(map.keys().next().value);
   map.set(key, value);
+}
+
+export function getCachedWeatherPreview(params) {
+  const { lat, lon, units, minUV = 3, includeAqi = false, includeNow = true, includePrecip = true, includeWind = false, includeSun = false } = params;
+  const gridKey = `${lat.toFixed(1)},${lon.toFixed(1)}`;
+  const mem = rawWeatherCache.get(gridKey);
+  let metricData = mem && mem.hardExpiresAt > Date.now() ? mem.data : null;
+  if (!metricData) {
+    const saved = loadSavedState(WEATHER_LS_KEY);
+    if (saved && saved.key === gridKey && saved.hardExpiresAt > Date.now() && saved.data?.hourly) {
+      metricData = saved.data;
+      setBoundedCache(rawWeatherCache, gridKey, saved);
+    }
+  }
+  if (!metricData) return null;
+  const forecastData = units === "C" ? metricData : convertMetricForecastToImperial(metricData);
+  const aqiData = includeAqi ? (rawAqiCache.get(gridKey)?.data || null) : null;
+  return buildClientWeatherModel(forecastData, {
+    minUV,
+    includeAqi,
+    aqiData,
+    includeNow,
+    includePrecip,
+    includeWind,
+    includeSun,
+    maxDays: 14
+  });
 }
 
 export async function fetchWeatherPreview(params, signal) {
@@ -748,29 +988,30 @@ export async function fetchWeatherPreview(params, signal) {
     includeSun = false
   } = params;
 
-  const coordKey = `${lat.toFixed(2)},${lon.toFixed(2)}`;
-  const rawKey = `${coordKey},${units}`;
+  const gridLat = lat.toFixed(1);
+  const gridLon = lon.toFixed(1);
+  const gridKey = `${gridLat},${gridLon}`;
 
   const getWeather = async () => {
-    const cached = rawWeatherCache.get(rawKey);
+    const cached = rawWeatherCache.get(gridKey);
     if (cached && cached.expiresAt > Date.now()) return { data: cached.data, source: "cache" };
-    let pending = weatherInFlight.get(rawKey);
+    let pending = weatherInFlight.get(gridKey);
     if (!pending) {
-      const unitParams = units === "C"
-        ? "&wind_speed_unit=kmh&precipitation_unit=mm"
-        : "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch";
-      const omUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}&forecast_days=14&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m&daily=sunrise,sunset,precipitation_sum,precipitation_probability_max&timezone=auto${unitParams}`;
+      // Always fetch metric once so switching °F <-> °C is instant (0 network requests)
+      const omUrl = `https://api.open-meteo.com/v1/forecast?latitude=${gridLat}&longitude=${gridLon}&forecast_days=14&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,wind_gusts_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m&daily=sunrise,sunset,precipitation_sum,precipitation_probability_max&wind_speed_unit=kmh&precipitation_unit=mm&timezone=auto`;
       pending = fetchWithTimeout(omUrl, 6500)
         .then((res) => {
           if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
           return res.json();
         })
         .then((data) => {
-          setBoundedCache(rawWeatherCache, rawKey, { data, expiresAt: Date.now() + 10 * 60 * 1000 });
+          const entry = { key: gridKey, data, expiresAt: Date.now() + 15 * 60 * 1000, hardExpiresAt: Date.now() + 6 * 60 * 60 * 1000 };
+          setBoundedCache(rawWeatherCache, gridKey, entry);
+          saveState(WEATHER_LS_KEY, entry);
           return data;
         })
-        .finally(() => weatherInFlight.delete(rawKey));
-      weatherInFlight.set(rawKey, pending);
+        .finally(() => weatherInFlight.delete(gridKey));
+      weatherInFlight.set(gridKey, pending);
     }
     const data = await pending;
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -779,29 +1020,30 @@ export async function fetchWeatherPreview(params, signal) {
 
   const getAqi = async () => {
     if (!includeAqi) return null;
-    const cached = rawAqiCache.get(coordKey);
+    const cached = rawAqiCache.get(gridKey);
     if (cached && cached.expiresAt > Date.now()) return cached.data;
-    let pending = aqiInFlight.get(coordKey);
+    let pending = aqiInFlight.get(gridKey);
     if (!pending) {
-      const aqiUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}&forecast_days=7&hourly=us_aqi,pm2_5&timezone=auto`;
+      const aqiUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${gridLat}&longitude=${gridLon}&forecast_days=7&hourly=us_aqi,pm2_5&timezone=auto`;
       pending = fetchWithTimeout(aqiUrl, 5000)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (data) setBoundedCache(rawAqiCache, coordKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
+          if (data) setBoundedCache(rawAqiCache, gridKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
           return data;
         })
         .catch(() => null)
-        .finally(() => aqiInFlight.delete(coordKey));
-      aqiInFlight.set(coordKey, pending);
+        .finally(() => aqiInFlight.delete(gridKey));
+      aqiInFlight.set(gridKey, pending);
     }
     const data = await pending;
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     return data;
   };
 
-  const [{ data, source }, aqiData] = await Promise.all([getWeather(), getAqi()]);
+  const [{ data: metricData, source }, aqiData] = await Promise.all([getWeather(), getAqi()]);
+  const forecastData = units === "C" ? metricData : convertMetricForecastToImperial(metricData);
 
-  const model = buildClientWeatherModel(data, {
+  const model = buildClientWeatherModel(forecastData, {
     minUV,
     includeAqi,
     aqiData,
@@ -999,10 +1241,24 @@ export function buildClientTideModel(predictions, options) {
     const dayPreds = normalized.filter((p) => p.dateKey === dateKey && p.height !== null);
     const highs = dayPreds.filter((p) => p.isHigh).map((p) => p.height);
     const lows = dayPreds.filter((p) => !p.isHigh).map((p) => p.height);
+    const maxHigh = highs.length ? Math.max(...highs) : null;
+    const minLow = lows.length ? Math.min(...lows) : null;
+    let briefing = null;
+    if (maxHigh !== null && minLow !== null) {
+      const swing = maxHigh - minLow;
+      const schedule = dayPreds.map((p) => `${p.clock.padStart(8, " ")}  ${p.isHigh ? "↑ High" : "↓ Low "}  ${p.heightText}`);
+      briefing = {
+        kind: "allday",
+        isoStart: `${dateKey}T00:00`,
+        summary: `🌊 H ${maxHigh.toFixed(1)} ${unitLabel} · L ${minLow.toFixed(1)} ${unitLabel}`,
+        description: `Tidal range ${swing.toFixed(1)} ${unitLabel} (MLLW) · NOAA Station ${stationId}\n\n${schedule.join("\n")}\n\nInformational only · Not for navigation`
+      };
+    }
     return {
       date: dateKey,
-      maxHigh: highs.length ? Math.max(...highs) : null,
-      minLow: lows.length ? Math.min(...lows) : null
+      maxHigh,
+      minLow,
+      briefing
     };
   });
 
@@ -1017,9 +1273,28 @@ export function buildClientTideModel(predictions, options) {
   };
 }
 
-// Bounded cache + in-flight coalescing for 14-day NOAA predictions per (stationId, units).
+// Bounded cache + localStorage SWR + in-flight coalescing for 14-day NOAA predictions per (stationId, units).
+const TIDE_LS_KEY = "sunblock_tide_swr_v1";
 const rawTideCache = new Map();
 const tideInFlight = new Map();
+
+export function getCachedTidePreview(params) {
+  const { stationId, stationName, timezone = "America/New_York", units = "english", includeNow = true, mode = "all" } = params;
+  const noaaUnits = units === "metric" ? "metric" : "english";
+  const unitLabel = noaaUnits === "metric" ? "m" : "ft";
+  const rawKey = `${stationId},${noaaUnits}`;
+  const mem = rawTideCache.get(rawKey);
+  let preds = mem && mem.hardExpiresAt > Date.now() ? mem.predictions : null;
+  if (!preds) {
+    const saved = loadSavedState(TIDE_LS_KEY);
+    if (saved && saved.key === rawKey && saved.hardExpiresAt > Date.now() && Array.isArray(saved.predictions)) {
+      preds = saved.predictions;
+      setBoundedCache(rawTideCache, rawKey, saved);
+    }
+  }
+  if (!preds) return null;
+  return buildClientTideModel(preds, { stationId, stationName, timezone, unitLabel, includeNow, mode, maxDays: 14 });
+}
 
 export async function fetchTidePreview(params, signal) {
   const {
@@ -1065,7 +1340,9 @@ export async function fetchTidePreview(params, signal) {
       .then((data) => {
         if (data.error) throw new Error(data.error.message || "NOAA station error");
         if (!Array.isArray(data.predictions)) throw new Error("Unexpected NOAA response");
-        setBoundedCache(rawTideCache, rawKey, { predictions: data.predictions, expiresAt: Date.now() + 30 * 60 * 1000 });
+        const entry = { key: rawKey, predictions: data.predictions, expiresAt: Date.now() + 30 * 60 * 1000, hardExpiresAt: Date.now() + 12 * 60 * 60 * 1000 };
+        setBoundedCache(rawTideCache, rawKey, entry);
+        saveState(TIDE_LS_KEY, entry);
         return data.predictions;
       })
       .finally(() => tideInFlight.delete(rawKey));

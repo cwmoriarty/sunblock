@@ -169,9 +169,9 @@
 
       <div class="cal-allday-row">
         <div class="allday-gutter">range</div>
-        <div class="allday-cell" id="allDay0">—</div>
-        <div class="allday-cell" id="allDay1">—</div>
-        <div class="allday-cell" id="allDay2">—</div>
+        <button type="button" class="allday-cell" id="allDay0" disabled>—</button>
+        <button type="button" class="allday-cell" id="allDay1" disabled>—</button>
+        <button type="button" class="allday-cell" id="allDay2" disabled>—</button>
       </div>
 
       <div class="cal-body">
@@ -261,7 +261,11 @@
       <span aria-hidden="true">·</span>
       <a id="downloadIcsLink" href="" download="sunblock-tides.ics">Download .ics</a>
       <span aria-hidden="true">·</span>
+      <button type="button" id="shareStationBtn" class="text-action">Share</button>
+      <span aria-hidden="true">·</span>
       <a href="/">Weather Calendar</a>
+      <span aria-hidden="true">·</span>
+      <a href="/legal.html">Terms</a>
     </div>
   </main>
 
@@ -289,6 +293,7 @@
       fetchNoaaTideStations,
       findNearestTideStations,
       searchTideStations,
+      getCachedTidePreview,
       fetchTidePreview,
       formatClockFromIso,
       parseLocalDateKey,
@@ -336,6 +341,7 @@
     const googleCalBtn = document.getElementById("googleCalBtn");
     const outlookCalLink = document.getElementById("outlookCalLink");
     const downloadIcsLink = document.getElementById("downloadIcsLink");
+    const shareStationBtn = document.getElementById("shareStationBtn");
     const optNow = document.getElementById("optNow");
     const prevDaysBtn = document.getElementById("prevDaysBtn");
     const todayBtn = document.getElementById("todayBtn");
@@ -434,26 +440,37 @@
       if (!state.resolved) return;
       if (previewAbort) previewAbort.abort();
       previewAbort = new AbortController();
-      setSyncStatus("Updating", "loading");
+
+      const reqOpts = {
+        stationId: state.stationId,
+        stationName: state.stationName,
+        timezone: state.timezone,
+        units: state.units,
+        includeNow: state.includeNow,
+        mode: state.mode
+      };
+
+      const instantModel = getCachedTidePreview(reqOpts);
+      if (instantModel) {
+        currentModel = instantModel;
+        renderTideCalendar();
+      } else {
+        setSyncStatus("Updating", "loading");
+      }
 
       try {
-        const { model } = await fetchTidePreview({
-          stationId: state.stationId,
-          stationName: state.stationName,
-          timezone: state.timezone,
-          units: state.units,
-          includeNow: state.includeNow,
-          mode: state.mode
-        }, previewAbort.signal);
+        const { model } = await fetchTidePreview(reqOpts, previewAbort.signal);
         currentModel = model;
         setSyncStatus("NOAA MLLW", "synced");
         renderTideCalendar();
       } catch (err) {
         if (err.name === "AbortError") return;
         console.error("Tide preview error:", err);
-        currentModel = { dailySummary: [], events: [], unitLabel: state.units === "metric" ? "m" : "ft", timezone: state.timezone };
-        setSyncStatus("Offline", "offline");
-        renderTideCalendar();
+        if (!instantModel) {
+          currentModel = { dailySummary: [], events: [], unitLabel: state.units === "metric" ? "m" : "ft", timezone: state.timezone };
+          setSyncStatus("Offline", "offline");
+          renderTideCalendar();
+        }
       }
     }
 
@@ -469,7 +486,9 @@
       titleEl.textContent = ev.summary;
       const clock = formatClockFromIso(ev.isoStart);
       const dateStr = ev.isoStart ? ev.isoStart.slice(0, 10) : "";
-      timeEl.textContent = `${dateStr}${clock ? ` at ${clock}` : ""} · ${ev.kind === "now" ? "15 min" : "30 min"}`;
+      timeEl.textContent = ev.kind === "allday"
+        ? `${dateStr} · Daily tide schedule`
+        : `${dateStr}${clock ? ` at ${clock}` : ""} · ${ev.kind === "now" ? "15 min" : "30 min"}`;
       descEl.textContent = ev.description || "NOAA harmonic tide prediction (MLLW)";
       locEl.textContent = `NOAA #${state.stationId} · ${state.stationName}`;
 
@@ -556,10 +575,14 @@
           if (summary && summary.maxHigh !== null && summary.minLow !== null) {
             const rangeText = `H ${summary.maxHigh.toFixed(1)} ${unitLabel} · L ${summary.minLow.toFixed(1)} ${unitLabel}`;
             allDayEl.textContent = rangeText;
-            allDayEl.title = rangeText;
+            allDayEl.title = `${rangeText} — click for full tide schedule`;
+            allDayEl.disabled = !summary.briefing;
+            allDayEl.onclick = summary.briefing ? () => openEventInspector(summary.briefing) : null;
           } else {
             allDayEl.textContent = "—";
             allDayEl.removeAttribute("title");
+            allDayEl.disabled = true;
+            allDayEl.onclick = null;
           }
         }
       });
@@ -873,6 +896,29 @@
     waveToggle.addEventListener("click", () => toggleUrlDisclosure(false));
     showUrlAction.addEventListener("click", () => toggleUrlDisclosure(true));
 
+    if (shareStationBtn) {
+      shareStationBtn.addEventListener("click", async () => {
+        const shareUrl = `https://sunblock.app/tide.html${buildSubscriptionQuery()}`;
+        const shareTitle = `Sunblock Tide Calendar — ${state.stationName}`;
+        if (navigator.share) {
+          try {
+            await navigator.share({ title: shareTitle, url: shareUrl });
+            return;
+          } catch {
+            // User canceled or unsupported
+          }
+        }
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+          const orig = shareStationBtn.textContent;
+          shareStationBtn.textContent = "Link copied";
+          setTimeout(() => { shareStationBtn.textContent = orig; }, 1800);
+        } catch {
+          toggleUrlDisclosure(true);
+        }
+      });
+    }
+
     unitRadios.forEach((radio) => {
       radio.addEventListener("change", () => {
         if (!radio.checked) return;
@@ -1008,8 +1054,14 @@
 
     init();
   </script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag() { dataLayer.push(arguments); }
+    gtag('consent', 'default', { ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', analytics_storage: 'denied' });
+    gtag('js', new Date());
+    gtag('config', 'G-914SDJ7S2Z');
+  </script>
   <script async fetchpriority="low" src="https://www.googletagmanager.com/gtag/js?id=G-914SDJ7S2Z"></script>
-  <script>window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag('js', new Date()); gtag('config', 'G-914SDJ7S2Z');</script>
 </body>
 
 </html>

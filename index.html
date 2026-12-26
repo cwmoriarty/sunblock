@@ -165,9 +165,9 @@
 
       <div class="cal-allday-row">
         <div class="allday-gutter">all-day</div>
-        <div class="allday-cell" id="allDay0">—</div>
-        <div class="allday-cell" id="allDay1">—</div>
-        <div class="allday-cell" id="allDay2">—</div>
+        <button type="button" class="allday-cell" id="allDay0" disabled>—</button>
+        <button type="button" class="allday-cell" id="allDay1" disabled>—</button>
+        <button type="button" class="allday-cell" id="allDay2" disabled>—</button>
       </div>
 
       <div class="cal-body">
@@ -270,6 +270,10 @@
       <button type="button" id="showUrlAction" class="text-action">Copy webcal URL</button>
       <span aria-hidden="true">·</span>
       <a id="downloadIcsLink" href="" download="sunblock.ics">Download .ics</a>
+      <span aria-hidden="true">·</span>
+      <button type="button" id="shareCityBtn" class="text-action">Share</button>
+      <span aria-hidden="true">·</span>
+      <a href="/legal.html">Terms</a>
     </div>
   </main>
 
@@ -296,6 +300,7 @@
       detectIpLocation,
       reverseGeocodeCoords,
       searchLocations,
+      getCachedWeatherPreview,
       fetchWeatherPreview,
       formatClockFromIso,
       parseLocalDateKey,
@@ -343,6 +348,7 @@
     const googleCalBtn = document.getElementById("googleCalBtn");
     const outlookCalLink = document.getElementById("outlookCalLink");
     const downloadIcsLink = document.getElementById("downloadIcsLink");
+    const shareCityBtn = document.getElementById("shareCityBtn");
     const optPrecip = document.getElementById("optPrecip");
     const optWind = document.getElementById("optWind");
     const optAqi = document.getElementById("optAqi");
@@ -424,29 +430,41 @@
       if (!state.resolved) return;
       if (previewAbort) previewAbort.abort();
       previewAbort = new AbortController();
-      setSyncStatus("Updating", "loading");
+
+      const reqOpts = {
+        lat: state.lat,
+        lon: state.lon,
+        units: state.units,
+        minUV: parsedMinUvValue(),
+        includeAqi: state.includeAqi,
+        includeNow: state.includeNow,
+        includePrecip: state.includePrecip,
+        includeWind: state.includeWind,
+        includeSun: state.includeSun
+      };
+
+      // Instant <5 ms paint from localStorage SWR cache while live forecast refreshes
+      const instantModel = getCachedWeatherPreview(reqOpts);
+      if (instantModel) {
+        currentModel = instantModel;
+        renderAppleCalendar();
+      } else {
+        setSyncStatus("Updating", "loading");
+      }
 
       try {
-        const { model } = await fetchWeatherPreview({
-          lat: state.lat,
-          lon: state.lon,
-          units: state.units,
-          minUV: parsedMinUvValue(),
-          includeAqi: state.includeAqi,
-          includeNow: state.includeNow,
-          includePrecip: state.includePrecip,
-          includeWind: state.includeWind,
-          includeSun: state.includeSun
-        }, previewAbort.signal);
+        const { model } = await fetchWeatherPreview(reqOpts, previewAbort.signal);
         currentModel = model;
         setSyncStatus("Live", "synced");
         renderAppleCalendar();
       } catch (err) {
         if (err.name === "AbortError") return;
         console.error("Forecast preview error:", err);
-        currentModel = { dailySummary: [], events: [] };
-        setSyncStatus("Offline", "offline");
-        renderAppleCalendar();
+        if (!instantModel) {
+          currentModel = { dailySummary: [], events: [] };
+          setSyncStatus("Offline", "offline");
+          renderAppleCalendar();
+        }
       }
     }
 
@@ -462,8 +480,12 @@
       titleEl.textContent = ev.summary;
       const clock = formatClockFromIso(ev.isoStart);
       const dateStr = ev.isoStart ? ev.isoStart.slice(0, 10) : "";
-      const durText = ev.kind === "now" || ev.kind === "sun" ? "15 min" : "1 hour";
-      timeEl.textContent = `${dateStr}${clock ? ` at ${clock}` : ""} · ${durText}`;
+      if (ev.kind === "allday") {
+        timeEl.textContent = `${dateStr} · All-day briefing`;
+      } else {
+        const durText = ev.kind === "now" || ev.kind === "sun" ? "15 min" : "1 hour";
+        timeEl.textContent = `${dateStr}${clock ? ` at ${clock}` : ""} · ${durText}`;
+      }
       descEl.textContent = ev.description || ev.condition || "Sunblock forecast event";
       locEl.textContent = state.name || "Selected location";
 
@@ -559,7 +581,7 @@
               : "";
             const fullText = `${summary.high}${unit} / ${summary.low}${unit}${sunPart}${aqiPart}`;
             allDayEl.textContent = "";
-            allDayEl.append(document.createTextNode(`${summary.high}${unit}/${summary.low}${unit}`));
+            allDayEl.append(document.createTextNode(`${summary.high}${unit} / ${summary.low}${unit}`));
             if (sunPart) {
               const sunSpan = document.createElement("span");
               sunSpan.className = "allday-sun";
@@ -569,10 +591,14 @@
             if (aqiPart) {
               allDayEl.append(document.createTextNode(aqiPart));
             }
-            allDayEl.title = fullText;
+            allDayEl.title = `${fullText} — click for daily briefing`;
+            allDayEl.disabled = !summary.briefing;
+            allDayEl.onclick = summary.briefing ? () => openEventInspector(summary.briefing) : null;
           } else {
             allDayEl.textContent = "—";
             allDayEl.removeAttribute("title");
+            allDayEl.disabled = true;
+            allDayEl.onclick = null;
           }
         }
       });
@@ -967,6 +993,29 @@
     sunToggle.addEventListener("click", () => toggleUrlDisclosure(false));
     showUrlAction.addEventListener("click", () => toggleUrlDisclosure(true));
 
+    if (shareCityBtn) {
+      shareCityBtn.addEventListener("click", async () => {
+        const shareUrl = `https://sunblock.app/${buildSubscriptionQuery()}`;
+        const shareTitle = `Sunblock Weather Calendar — ${state.name || "Forecast"}`;
+        if (navigator.share) {
+          try {
+            await navigator.share({ title: shareTitle, url: shareUrl });
+            return;
+          } catch {
+            // User canceled or unsupported
+          }
+        }
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+          const orig = shareCityBtn.textContent;
+          shareCityBtn.textContent = "Link copied";
+          setTimeout(() => { shareCityBtn.textContent = orig; }, 1800);
+        } catch {
+          toggleUrlDisclosure(true);
+        }
+      });
+    }
+
     // Unit radio toggle + customization controls (instant <1ms recompute from cached 14-day payload)
     unitRadios.forEach((radio) => {
       radio.addEventListener("change", () => {
@@ -1103,8 +1152,14 @@
 
     init();
   </script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag() { dataLayer.push(arguments); }
+    gtag('consent', 'default', { ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', analytics_storage: 'denied' });
+    gtag('js', new Date());
+    gtag('config', 'G-914SDJ7S2Z');
+  </script>
   <script async fetchpriority="low" src="https://www.googletagmanager.com/gtag/js?id=G-914SDJ7S2Z"></script>
-  <script>window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag('js', new Date()); gtag('config', 'G-914SDJ7S2Z');</script>
 </body>
 
 </html>
