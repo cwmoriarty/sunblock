@@ -783,7 +783,16 @@ export function buildClientWeatherModel(forecastData, options = {}) {
     let warmestIdx = indices[0];
     let minTemp = Infinity;
     let coldestIdx = indices[0];
-    let foundDaytime = false;
+    let foundTemps = false;
+    let daylightCount = 0;
+    for (const i of indices) {
+      if (Number(hourly.is_day?.[i]) === 1 && Number.isFinite(hourly.temperature_2m?.[i])) {
+        daylightCount++;
+      }
+    }
+    const isPolarNight = daylightCount === 0;
+    const isMidnightSun = daylightCount > 0 && daylightCount >= indices.length;
+    const useWakingTemps = daylightCount < 6;
     let peakUv = 0;
     let peakUvIdx = -1;
     let peakPrecipProb = 0;
@@ -814,11 +823,13 @@ export function buildClientWeatherModel(forecastData, options = {}) {
         dayMaxAqi = aqiEntry.aqi;
       }
 
-      if (isDay && Number.isFinite(temp)) {
-        foundDaytime = true;
+      if ((useWakingTemps ? isWakingOrDay : isDay) && Number.isFinite(temp)) {
+        foundTemps = true;
         if (temp > maxTemp) { maxTemp = temp; warmestIdx = i; }
         if (temp < minTemp) { minTemp = temp; coldestIdx = i; }
+      }
 
+      if (isDay && Number.isFinite(temp)) {
         const uvVal = Number(hourly.uv_index?.[i] ?? 0);
         if (Number.isFinite(uvVal) && uvVal > peakUv) {
           peakUv = uvVal;
@@ -855,24 +866,41 @@ export function buildClientWeatherModel(forecastData, options = {}) {
       }
     }
 
+    if (!foundTemps) {
+      for (const i of indices) {
+        const temp = hourly.temperature_2m?.[i];
+        if (Number.isFinite(temp)) {
+          foundTemps = true;
+          if (temp > maxTemp) { maxTemp = temp; warmestIdx = i; }
+          if (temp < minTemp) { minTemp = temp; coldestIdx = i; }
+        }
+      }
+    }
+
     const sunriseIso = daily.sunrise?.[dIdx];
     const sunsetIso = daily.sunset?.[dIdx];
-    const sunrise = formatClockFromIso(sunriseIso);
-    const sunset = formatClockFromIso(sunsetIso);
-    const daylight = formatDaylightDuration(sunriseIso, sunsetIso);
+    const rawSunrise = formatClockFromIso(sunriseIso);
+    const rawSunset = formatClockFromIso(sunsetIso);
+    const hasSunTimes = Boolean(
+      rawSunrise && rawSunset && sunriseIso !== sunsetIso && !isPolarNight && !isMidnightSun
+    );
+    const sunrise = hasSunTimes ? rawSunrise : "";
+    const sunset = hasSunTimes ? rawSunset : "";
+    const daylight = hasSunTimes ? formatDaylightDuration(sunriseIso, sunsetIso) : "";
     const roundedPeakUv = Math.round(peakUv);
     const dayPrecipSum = Number(daily.precipitation_sum?.[dIdx] ?? 0);
     const dayPrecipProbMax = Math.round(Number(daily.precipitation_probability_max?.[dIdx] ?? 0));
-    const bestWindow = foundDaytime ? findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) : "";
+    const bestWindow = daylightCount > 0 ? findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) : "";
 
     let briefing = null;
-    if (foundDaytime) {
+    if (foundTemps) {
       const roundedMax = cleanZero(Math.round(maxTemp));
       const roundedMin = cleanZero(Math.round(minTemp));
       const warmCode = hourly.weather_code?.[warmestIdx];
+      const warmIsDay = hourly.is_day?.[warmestIdx];
       const bannerEmoji = peakPrecipIdx >= 0
-        ? (WMO_INFO[hourly.weather_code?.[peakPrecipIdx]]?.emoji || "☔")
-        : (WMO_INFO[warmCode]?.emoji || "☀️");
+        ? (wmoji(hourly.weather_code?.[peakPrecipIdx], hourly.is_day?.[peakPrecipIdx]) || "☔")
+        : (wmoji(warmCode, warmIsDay) || (isPolarNight ? "🌙" : "☀️"));
       const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx]) ? cleanZero(Math.round(hourly.apparent_temperature[warmestIdx])) : null;
       const coldFeels = Number.isFinite(hourly.apparent_temperature?.[coldestIdx]) ? cleanZero(Math.round(hourly.apparent_temperature[coldestIdx])) : null;
       const uvClock = peakUvIdx >= 0 ? formatClockFromIso(times[peakUvIdx]) : "";
@@ -894,6 +922,9 @@ export function buildClientWeatherModel(forecastData, options = {}) {
       const highLine = roundedMax === roundedMin
         ? `Steady ${roundedMax}${tempUnit}${warmFeels !== null ? ` (feels ${warmFeels}${tempUnit})` : ""}`
         : `High ${roundedMax}${tempUnit}${warmFeels !== null ? ` (feels ${warmFeels}${tempUnit})` : ""} · Low ${roundedMin}${tempUnit}${coldFeels !== null ? ` (feels ${coldFeels}${tempUnit})` : ""}`;
+      const sunLine = hasSunTimes
+        ? `Sun ${sunrise} – ${sunset}${daylight ? ` (${daylight})` : ""}`
+        : (isPolarNight ? "Polar night (no sunrise)" : (isMidnightSun ? "Midnight sun (24h daylight)" : ""));
       const briefLines = [
         highLine,
         [
@@ -904,7 +935,7 @@ export function buildClientWeatherModel(forecastData, options = {}) {
           roundedPeakUv > 0 ? `UV ${roundedPeakUv} (${uvCategory(roundedPeakUv)})${uvClock ? ` at ${uvClock}` : ""}${roundedPeakUv >= 6 ? " · SPF 30+" : ""}` : "",
           dayMaxAqi >= 0 ? `US AQI up to ${Math.round(dayMaxAqi)} (${aqiCategory(Math.round(dayMaxAqi)).full})` : ""
         ].filter(Boolean).join(" · "),
-        sunrise && sunset ? `Sun ${sunrise} – ${sunset}${daylight ? ` (${daylight})` : ""}` : "",
+        sunLine,
         bestWindow ? `Best outdoor window: ${bestWindow}` : "",
         outlookRows.length > 0 ? `\nHourly outlook:\n${outlookRows.join("\n")}` : ""
       ].filter(Boolean);
@@ -920,8 +951,8 @@ export function buildClientWeatherModel(forecastData, options = {}) {
 
     dailySummary.push({
       date: dateIso,
-      high: foundDaytime ? cleanZero(Math.round(maxTemp)) : null,
-      low: foundDaytime ? cleanZero(Math.round(minTemp)) : null,
+      high: foundTemps ? cleanZero(Math.round(maxTemp)) : null,
+      low: foundTemps ? cleanZero(Math.round(minTemp)) : null,
       sunrise,
       sunset,
       daylight,
@@ -932,16 +963,20 @@ export function buildClientWeatherModel(forecastData, options = {}) {
       aqiMax: dayMaxAqi >= 0 ? Math.round(dayMaxAqi) : null
     });
 
-    if (foundDaytime) {
+    if (foundTemps) {
       const roundedMax = cleanZero(Math.round(maxTemp));
       const roundedMin = cleanZero(Math.round(minTemp));
+      const highPrefix = isPolarNight ? "Daily high" : "Daytime high";
+      const lowPrefix = isPolarNight ? "Daily low" : "Daytime low";
       const warmCode = hourly.weather_code?.[warmestIdx];
-      const warmInfo = WMO_INFO[warmCode] || { emoji: "", label: "Forecast" };
+      const warmIsDay = hourly.is_day?.[warmestIdx];
+      const warmEmoji = wmoji(warmCode, warmIsDay);
+      const warmLabel = wmoLabel(warmCode, warmIsDay);
       const peakUvClock = peakUvIdx >= 0 ? formatClockFromIso(times[peakUvIdx]) : "";
       const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx]) ? cleanZero(Math.round(hourly.apparent_temperature[warmestIdx])) : null;
       const warmWind = Number.isFinite(hourly.wind_speed_10m?.[warmestIdx]) ? Math.round(hourly.wind_speed_10m[warmestIdx]) : null;
       const warmDir = compassDirection(hourly.wind_direction_10m?.[warmestIdx]);
-      const warmDesc = [`Daytime high · ${warmInfo.label}`];
+      const warmDesc = [`${highPrefix} · ${warmLabel}`];
       if (warmFeels !== null) warmDesc.push(`Feels like ${warmFeels}${tempUnit}`);
       if (roundedPeakUv > 0) {
         warmDesc.push(peakUvIdx !== warmestIdx && peakUvClock
@@ -949,42 +984,44 @@ export function buildClientWeatherModel(forecastData, options = {}) {
           : `UV index ${roundedPeakUv}`);
       }
       if (warmWind !== null) warmDesc.push(`Wind ${warmWind} ${windUnit}${warmDir ? ` ${warmDir}` : ""}`);
-      if (sunrise && sunset) warmDesc.push(`Sun ${sunrise} – ${sunset}`);
+      if (hasSunTimes) warmDesc.push(`Sun ${sunrise} – ${sunset}`);
       if (bestWindow) warmDesc.push(`Best window: ${bestWindow}`);
 
       const uvSuffix = roundedPeakUv >= minUV ? ` · UV ${roundedPeakUv}` : "";
       events.push({
         kind: "warm",
         isoStart: times[warmestIdx],
-        summary: `↑ ${roundedMax}${tempUnit} ${warmInfo.emoji}${uvSuffix}`.replace(/\s+/g, " ").trim(),
+        summary: `↑ ${roundedMax}${tempUnit} ${warmEmoji}${uvSuffix}`.replace(/\s+/g, " ").trim(),
         description: warmDesc.join(" · "),
         temp: roundedMax,
         uv: roundedPeakUv,
         unit: tempUnit,
-        condition: warmInfo.label,
+        condition: warmLabel,
         sunrise,
         sunset
       });
 
       if (coldestIdx !== warmestIdx && roundedMin !== roundedMax) {
         const coldCode = hourly.weather_code?.[coldestIdx];
-        const coldInfo = WMO_INFO[coldCode] || { emoji: "", label: "Forecast" };
+        const coldIsDay = hourly.is_day?.[coldestIdx];
+        const coldEmoji = wmoji(coldCode, coldIsDay);
+        const coldLabel = wmoLabel(coldCode, coldIsDay);
         const coldFeels = Number.isFinite(hourly.apparent_temperature?.[coldestIdx]) ? cleanZero(Math.round(hourly.apparent_temperature[coldestIdx])) : null;
         const coldWind = Number.isFinite(hourly.wind_speed_10m?.[coldestIdx]) ? Math.round(hourly.wind_speed_10m[coldestIdx]) : null;
         const coldDir = compassDirection(hourly.wind_direction_10m?.[coldestIdx]);
-        const coldDesc = [`Daytime low · ${coldInfo.label}`];
+        const coldDesc = [`${lowPrefix} · ${coldLabel}`];
         if (coldFeels !== null) coldDesc.push(`Feels like ${coldFeels}${tempUnit}`);
         if (coldWind !== null) coldDesc.push(`Wind ${coldWind} ${windUnit}${coldDir ? ` ${coldDir}` : ""}`);
-        if (sunrise && sunset) coldDesc.push(`Sun ${sunrise} – ${sunset}`);
+        if (hasSunTimes) coldDesc.push(`Sun ${sunrise} – ${sunset}`);
 
         events.push({
           kind: "cold",
           isoStart: times[coldestIdx],
-          summary: `↓ ${roundedMin}${tempUnit} ${coldInfo.emoji}`.replace(/\s+/g, " ").trim(),
+          summary: `↓ ${roundedMin}${tempUnit} ${coldEmoji}`.replace(/\s+/g, " ").trim(),
           description: coldDesc.join(" · "),
           temp: roundedMin,
           unit: tempUnit,
-          condition: coldInfo.label,
+          condition: coldLabel,
           sunrise,
           sunset
         });
@@ -993,16 +1030,17 @@ export function buildClientWeatherModel(forecastData, options = {}) {
 
     if (includePrecip && peakPrecipIdx >= 0) {
       const pCode = hourly.weather_code?.[peakPrecipIdx];
-      const pInfo = WMO_INFO[pCode] || { emoji: "☔", label: "Precipitation" };
+      const pEmoji = wmoji(pCode, hourly.is_day?.[peakPrecipIdx]) || "☔";
+      const pLabel = wmoLabel(pCode, hourly.is_day?.[peakPrecipIdx]);
       const minRate = precipUnit === "mm" ? 0.2 : 0.01;
       const ratePart = peakPrecipAmt >= minRate ? ` · Peak ${peakPrecipAmt.toFixed(2)} ${precipUnit}/hr` : "";
       events.push({
         kind: "precip",
         isoStart: times[peakPrecipIdx],
-        summary: `${pInfo.emoji || "☔"} ${Math.round(peakPrecipProb)}% ${pInfo.label}`.trim(),
-        description: `${pInfo.label} (${Math.round(peakPrecipProb)}% chance)${ratePart}`,
+        summary: `${pEmoji} ${Math.round(peakPrecipProb)}% ${pLabel}`.trim(),
+        description: `${pLabel} (${Math.round(peakPrecipProb)}% chance)${ratePart}`,
         precipProb: Math.round(peakPrecipProb),
-        condition: pInfo.label
+        condition: pLabel
       });
     }
 
@@ -1034,7 +1072,7 @@ export function buildClientWeatherModel(forecastData, options = {}) {
       });
     }
 
-    if (foundDaytime && includeSun && sunsetIso && sunset) {
+    if (hasSunTimes && includeSun && sunsetIso) {
       events.push({
         kind: "sun",
         isoStart: sunsetIso,
