@@ -240,19 +240,21 @@ async function sendFeedResponse(request, cacheKeyPath, cacheControl, contentType
   return fullResponse;
 }
 
-async function matchCachedFeedResponse(request, cacheKeyPath) {
+async function matchCachedFeedResponse(request, cacheKeyPath, cacheControl) {
   const cache = getDefaultCache();
   if (!cache || !cacheKeyPath) return null;
   const hit = await cache.match(new Request(`https://cache.sunblock.app${cacheKeyPath}`));
   if (!hit) return null;
-  const etag = hit.headers.get("etag");
+  const headers = new Headers(hit.headers);
+  if (cacheControl) headers.set("Cache-Control", cacheControl);
+  const etag = headers.get("etag");
   if (etagMatches(request.headers.get("if-none-match"), etag)) {
-    return new Response(null, { status: 304, headers: hit.headers });
+    return new Response(null, { status: 304, headers });
   }
   if (request.method === "HEAD") {
-    return new Response(null, { status: 200, headers: hit.headers });
+    return new Response(null, { status: 200, headers });
   }
-  return hit;
+  return new Response(hit.body, { status: 200, headers });
 }
 
 async function handleCal(request, url, env, ctx) {
@@ -321,7 +323,7 @@ async function handleCal(request, url, env, ctx) {
 
   const canonicalKey = `/v1/cal?g=${gridLat},${gridLon}&p=${latRounded},${lonRounded}&a=${encodeURIComponent(address)}&u=${isCelsius ? "C" : "F"}&d=${maxDays}&uv=${minUV}&aqi=${minAqi}&f=${includeNow ? 1 : 0}${includeAllDay ? 1 : 0}${includeAlerts ? 1 : 0}${includePrecip ? 1 : 0}${includeWind ? 1 : 0}${includeSun ? 1 : 0}${verbose ? 1 : 0}&fmt=${wantsJson ? "j" : "i"}`;
 
-  const cached = await matchCachedFeedResponse(request, canonicalKey);
+  const cached = await matchCachedFeedResponse(request, canonicalKey, CAL_CACHE_CONTROL);
   if (cached) return cached;
 
   const shouldFetchNws = includeAlerts && !verbose && isUsCoordinates(gridLat, gridLon);
@@ -440,7 +442,7 @@ async function handleTide(request, url, ctx) {
 
   const canonicalKey = `/v1/tide?id=${encodeURIComponent(station)}&l=${encodeURIComponent(loc)}&tz=${encodeURIComponent(explicitTz)}&u=${noaaUnits}&d=${maxDays}&f=${includeNow ? 1 : 0}${includeAllDay ? 1 : 0}&m=${mode}&fmt=${wantsJson ? "j" : "i"}`;
 
-  const cached = await matchCachedFeedResponse(request, canonicalKey);
+  const cached = await matchCachedFeedResponse(request, canonicalKey, TIDE_CACHE_CONTROL);
   if (cached) return cached;
 
   const beginDate = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10).replace(/-/g, "");
@@ -532,11 +534,17 @@ export default {
     }
 
     if (env?.ASSETS) {
+      if (pathname === "/") {
+        return env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), request));
+      }
+      if (pathname === "/legal" || pathname === "/legal/") {
+        return env.ASSETS.fetch(new Request(new URL("/legal.html", url.origin), request));
+      }
       const assetRes = await env.ASSETS.fetch(request);
       if (assetRes.status !== 404) return assetRes;
       // Clean fallback for SPA-style unknown paths: serve index.html
       if (!pathname.includes(".")) {
-        return env.ASSETS.fetch(new Request(new URL("/", url.origin), request));
+        return env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), request));
       }
       return assetRes;
     }
