@@ -1,0 +1,546 @@
+// Sunblock Cloudflare Worker — edge /cal and /tide .ics/JSON feeds + Static Assets.
+// Uses shared public/sunblock-engine.js (single source of truth with browser preview)
+// and Cloudflare's native edge Cache API + automatic Brotli/gzip compression.
+
+import {
+  buildTideIcs,
+  buildTideModel,
+  buildWeatherIcs,
+  buildWeatherModel,
+  convertMetricForecastToImperial,
+  isUsCoordinates,
+  noaaStationToTimeZone,
+  parseBoolOption,
+  parseDays,
+  parseMinAqi,
+  parseMinUv,
+  parseTideMode,
+  sanitizeSingleLine,
+  sanitizeTimeZone
+} from "./public/sunblock-engine.js";
+
+const FETCH_TIMEOUT_MS = 7000;
+const NWS_TIMEOUT_MS = 3500;
+
+const CAL_TTL_SEC = 900;        // 15 min response cache
+const WEATHER_TTL_SEC = 1800;   // 30 min Open-Meteo grid cache
+const AQI_TTL_SEC = 2700;       // 45 min AQI cache
+const NWS_TTL_SEC = 900;        // 15 min NWS alert cache
+const TIDE_RESP_TTL_SEC = 3600; // 1 hr tide response cache
+const TIDE_UPSTREAM_SEC = 14400; // 4 hr NOAA predictions cache
+const GEO_TTL_SEC = 86400;      // 24 hr geocode / station metadata cache
+
+// No s-maxage: per RFC 9111 §4.2.4, omitting s-maxage allows Cloudflare stale-while-revalidate & stale-if-error.
+const CAL_CACHE_CONTROL = `public, max-age=${CAL_TTL_SEC}, stale-while-revalidate=3600, stale-if-error=21600`;
+const TIDE_CACHE_CONTROL = `public, max-age=${TIDE_RESP_TTL_SEC}, stale-while-revalidate=14400, stale-if-error=86400`;
+
+const USER_AGENT = "SunblockApp/0.6a (+https://sunblock.app)";
+
+function getDefaultCache() {
+  return typeof caches !== "undefined" && caches.default ? caches.default : null;
+}
+
+function quantizedStampDate(bucketSec) {
+  const bucketMs = bucketSec * 1000;
+  return new Date(Math.floor(Date.now() / bucketMs) * bucketMs);
+}
+
+async function computeWeakEtag(text) {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const b64 = btoa(String.fromCharCode(...new Uint8Array(digest).slice(0, 12)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  return `W/"${b64}"`;
+}
+
+function etagMatches(ifNoneMatch, etag) {
+  const inm = String(ifNoneMatch || "").trim();
+  if (!inm || !etag) return false;
+  if (inm === "*" || inm === etag) return true;
+  return inm.split(",").map((s) => s.trim()).includes(etag);
+}
+
+function baseHeaders(extra = {}) {
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    ...extra
+  };
+}
+
+function plainText(status, message) {
+  return new Response(message, {
+    status,
+    headers: baseHeaders({ "Content-Type": "text/plain; charset=utf-8" })
+  });
+}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS, edgeCacheTtl = 0) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const fetchOpts = { ...options, signal: controller.signal };
+    if (edgeCacheTtl > 0) {
+      fetchOpts.cf = { cacheTtl: edgeCacheTtl, cacheEverything: true };
+    }
+    const res = await fetch(url, fetchOpts);
+    if (!res.ok) {
+      const err = new Error(`Upstream HTTP ${res.status} ${res.statusText}`);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Per-POP shared JSON cache via Cloudflare Cache API (non-blocking put via ctx.waitUntil).
+async function cachedJsonFetch(cacheKeyPath, ttlSec, ctx, fetcher, shouldCache = null) {
+  const cache = getDefaultCache();
+  const cacheReq = cache ? new Request(`https://cache.sunblock.app${cacheKeyPath}`) : null;
+
+  if (cache && cacheReq) {
+    const hit = await cache.match(cacheReq);
+    if (hit) {
+      return await hit.json();
+    }
+  }
+
+  const data = await fetcher();
+  if (cache && cacheReq && (!shouldCache || shouldCache(data))) {
+    const cacheResp = new Response(JSON.stringify(data), {
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": `public, max-age=${ttlSec}`
+      }
+    });
+    ctx.waitUntil(cache.put(cacheReq, cacheResp));
+  }
+  return data;
+}
+
+function openMeteoWeatherUrl(gridLat, gridLon, fetchDays, env) {
+  const apiKey = env?.OPEN_METEO_API_KEY;
+  const host = apiKey ? "https://customer-api.open-meteo.com" : "https://api.open-meteo.com";
+  const keyPart = apiKey ? `&apikey=${encodeURIComponent(apiKey)}` : "";
+  return `${host}/v1/forecast?latitude=${gridLat}&longitude=${gridLon}&forecast_days=${fetchDays}&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_gusts_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m&daily=sunrise,sunset,precipitation_sum,precipitation_probability_max&wind_speed_unit=kmh&precipitation_unit=mm&timezone=auto${keyPart}`;
+}
+
+function openMeteoAqiUrl(gridLat, gridLon, env) {
+  const apiKey = env?.OPEN_METEO_API_KEY;
+  const host = apiKey ? "https://customer-air-quality-api.open-meteo.com" : "https://air-quality-api.open-meteo.com";
+  const keyPart = apiKey ? `&apikey=${encodeURIComponent(apiKey)}` : "";
+  return `${host}/v1/air-quality?latitude=${gridLat}&longitude=${gridLon}&forecast_days=7&hourly=us_aqi,pm2_5&timezone=auto${keyPart}`;
+}
+
+async function geocodeAddress(input, env, ctx) {
+  const query = sanitizeSingleLine(input, 100);
+  if (!query) return null;
+
+  const keyPath = `/v1/geo/${encodeURIComponent(query.toLowerCase())}`;
+  return cachedJsonFetch(keyPath, GEO_TTL_SEC, ctx, async () => {
+    if (/^\d{5}$/.test(query)) {
+      try {
+        const zipData = await fetchJsonWithTimeout(`https://api.zippopotam.us/us/${query}`, {}, FETCH_TIMEOUT_MS, GEO_TTL_SEC);
+        if (zipData.places && zipData.places.length > 0) {
+          const lat = Number.parseFloat(zipData.places[0].latitude);
+          const lon = Number.parseFloat(zipData.places[0].longitude);
+          if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
+        }
+      } catch (err) {
+        console.error(JSON.stringify({ event: "geocode_zip_error", query, error: err.message }));
+      }
+    }
+
+    try {
+      const omUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=1&language=en&format=json`;
+      const omData = await fetchJsonWithTimeout(omUrl, {}, FETCH_TIMEOUT_MS, GEO_TTL_SEC);
+      if (Array.isArray(omData.results) && omData.results.length > 0) {
+        const lat = Number(omData.results[0].latitude);
+        const lon = Number(omData.results[0].longitude);
+        if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
+      }
+    } catch (err) {
+      console.error(JSON.stringify({ event: "geocode_om_error", query, error: err.message }));
+    }
+
+    // Nominatim is opt-in only (ALLOW_NOMINATIM_FALLBACK="1") to avoid OSM's 1 req/sec server-proxy ban at scale.
+    if (env?.ALLOW_NOMINATIM_FALLBACK === "1") {
+      try {
+        const osmUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=1`;
+        const osmData = await fetchJsonWithTimeout(osmUrl, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS, GEO_TTL_SEC);
+        if (Array.isArray(osmData) && osmData.length > 0) {
+          const lat = Number.parseFloat(osmData[0].lat);
+          const lon = Number.parseFloat(osmData[0].lon);
+          if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
+        }
+      } catch (err) {
+        console.error(JSON.stringify({ event: "geocode_osm_error", query, error: err.message }));
+      }
+    }
+
+    return null;
+  }, (val) => val !== null);
+}
+
+async function resolveNoaaStationMeta(station, ctx) {
+  const keyPath = `/v1/noaa-station/${encodeURIComponent(station)}`;
+  return cachedJsonFetch(keyPath, GEO_TTL_SEC, ctx, async () => {
+    try {
+      const data = await fetchJsonWithTimeout(
+        `https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/${encodeURIComponent(station)}.json`,
+        { headers: { "User-Agent": USER_AGENT } },
+        FETCH_TIMEOUT_MS,
+        GEO_TTL_SEC
+      );
+      const info = Array.isArray(data.stations) && data.stations[0] ? data.stations[0] : null;
+      if (!info) return { ok: false, name: "", timezone: "America/New_York" };
+      const name = sanitizeSingleLine(`${info.name}${info.state ? `, ${info.state}` : ""}`);
+      const timezone = noaaStationToTimeZone(info.state, info.timezonecorr);
+      return { ok: true, name, timezone };
+    } catch {
+      return { ok: false, name: "", timezone: "America/New_York" };
+    }
+  }, (val) => Boolean(val && val.ok));
+}
+
+function decodeBase64Json(raw) {
+  const normalized = String(raw).replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(normalized);
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+async function sendFeedResponse(request, cacheKeyPath, cacheControl, contentType, disposition, payload, ctx) {
+  const etag = await computeWeakEtag(payload);
+  const headers = baseHeaders({
+    "Content-Type": contentType,
+    "Cache-Control": cacheControl,
+    ETag: etag,
+    ...(disposition ? { "Content-Disposition": disposition } : {})
+  });
+
+  const fullResponse = new Response(payload, { status: 200, headers });
+  const cache = getDefaultCache();
+  if (cache && cacheKeyPath) {
+    ctx.waitUntil(cache.put(new Request(`https://cache.sunblock.app${cacheKeyPath}`), fullResponse.clone()));
+  }
+
+  if (etagMatches(request.headers.get("if-none-match"), etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+  if (request.method === "HEAD") {
+    return new Response(null, { status: 200, headers });
+  }
+  return fullResponse;
+}
+
+async function matchCachedFeedResponse(request, cacheKeyPath) {
+  const cache = getDefaultCache();
+  if (!cache || !cacheKeyPath) return null;
+  const hit = await cache.match(new Request(`https://cache.sunblock.app${cacheKeyPath}`));
+  if (!hit) return null;
+  const etag = hit.headers.get("etag");
+  if (etagMatches(request.headers.get("if-none-match"), etag)) {
+    return new Response(null, { status: 304, headers: hit.headers });
+  }
+  if (request.method === "HEAD") {
+    return new Response(null, { status: 200, headers: hit.headers });
+  }
+  return hit;
+}
+
+async function handleCal(request, url, env, ctx) {
+  const q = url.searchParams;
+  const explicitAddr = q.get("zip") || q.get("zipcode") || q.get("address") || q.get("loc") || "";
+  let address = sanitizeSingleLine(explicitAddr);
+
+  let latitude;
+  let longitude;
+
+  if (q.has("id")) {
+    let payload;
+    try {
+      payload = decodeBase64Json(q.get("id"));
+    } catch {
+      return plainText(400, "Invalid id parameter");
+    }
+    if (!payload || typeof payload !== "object") {
+      return plainText(400, "Invalid id payload");
+    }
+    latitude = Number(payload.lat);
+    longitude = Number(payload.lon);
+    address = sanitizeSingleLine(payload.addr || address);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      return plainText(400, "Invalid coordinates in id payload");
+    }
+    if (!address) address = `${latitude.toFixed(2)}, ${longitude.toFixed(2)}`;
+  } else if (q.has("lat") || q.has("lon")) {
+    latitude = Number(q.get("lat"));
+    longitude = Number(q.get("lon"));
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      return plainText(400, "Invalid lat/lon parameters");
+    }
+    if (!address) address = `${latitude.toFixed(2)}, ${longitude.toFixed(2)}`;
+  } else {
+    if (!address) address = "01915";
+    latitude = 42.56;
+    longitude = -70.88;
+    const coords = await geocodeAddress(address, env, ctx);
+    if (coords) {
+      latitude = coords.lat;
+      longitude = coords.lon;
+    }
+  }
+
+  const isCelsius = (q.get("units") || "").trim().toUpperCase() === "C";
+  const maxDays = parseDays(q.get("days"), 14);
+  const fetchDays = maxDays <= 14 ? 14 : 16;
+  const minUV = parseMinUv(q.get("uv"));
+  const minAqi = parseMinAqi(q.get("aqi"));
+  const includeNow = parseBoolOption(q.get("now"), true);
+  const includeAllDay = parseBoolOption(q.get("allday"), true);
+  const includeAlerts = parseBoolOption(q.get("alerts"), true);
+  const includePrecip = parseBoolOption(q.get("precip"), true);
+  const includeWind = parseBoolOption(q.get("wind"), false);
+  const includeSun = parseBoolOption(q.get("sun"), false);
+  const verbose = Boolean(q.get("everything"));
+  const wantsJson = (q.get("format") || "").toLowerCase() === "json";
+
+  const latRounded = Number(latitude.toFixed(2));
+  const lonRounded = Number(longitude.toFixed(2));
+  const gridLat = Number(latitude.toFixed(1));
+  const gridLon = Number(longitude.toFixed(1));
+
+  const canonicalKey = `/v1/cal?g=${gridLat},${gridLon}&p=${latRounded},${lonRounded}&a=${encodeURIComponent(address)}&u=${isCelsius ? "C" : "F"}&d=${maxDays}&uv=${minUV}&aqi=${minAqi}&f=${includeNow ? 1 : 0}${includeAllDay ? 1 : 0}${includeAlerts ? 1 : 0}${includePrecip ? 1 : 0}${includeWind ? 1 : 0}${includeSun ? 1 : 0}${verbose ? 1 : 0}&fmt=${wantsJson ? "j" : "i"}`;
+
+  const cached = await matchCachedFeedResponse(request, canonicalKey);
+  if (cached) return cached;
+
+  const shouldFetchNws = includeAlerts && !verbose && isUsCoordinates(gridLat, gridLon);
+
+  let metricForecast;
+  let aqiData = null;
+  let alertsData = null;
+  try {
+    const weatherPromise = cachedJsonFetch(
+      `/v1/om-weather/${gridLat},${gridLon},${fetchDays}`,
+      WEATHER_TTL_SEC,
+      ctx,
+      async () => {
+        const data = await fetchJsonWithTimeout(
+          openMeteoWeatherUrl(gridLat, gridLon, fetchDays, env),
+          {},
+          FETCH_TIMEOUT_MS,
+          WEATHER_TTL_SEC
+        );
+        if (!data.hourly || !Array.isArray(data.hourly.time)) {
+          throw new Error("Unexpected weather API response");
+        }
+        return data;
+      }
+    );
+
+    const aqiPromise = Number.isFinite(minAqi)
+      ? cachedJsonFetch(
+          `/v1/om-aqi/${gridLat},${gridLon}`,
+          AQI_TTL_SEC,
+          ctx,
+          async () => fetchJsonWithTimeout(openMeteoAqiUrl(gridLat, gridLon, env), {}, FETCH_TIMEOUT_MS, AQI_TTL_SEC)
+        ).catch((err) => {
+          console.error(JSON.stringify({ event: "aqi_error", gridLat, gridLon, error: err.message }));
+          return null;
+        })
+      : Promise.resolve(null);
+
+    const nwsPromise = shouldFetchNws
+      ? cachedJsonFetch(
+          `/v1/nws-alerts/${gridLat},${gridLon}`,
+          NWS_TTL_SEC,
+          ctx,
+          async () => fetchJsonWithTimeout(
+            `https://api.weather.gov/alerts/active?point=${gridLat},${gridLon}`,
+            { headers: { "User-Agent": USER_AGENT, Accept: "application/geo+json" } },
+            NWS_TIMEOUT_MS,
+            NWS_TTL_SEC
+          )
+        ).catch(() => null)
+      : Promise.resolve(null);
+
+    [metricForecast, aqiData, alertsData] = await Promise.all([weatherPromise, aqiPromise, nwsPromise]);
+  } catch (err) {
+    console.error(JSON.stringify({ event: "cal_upstream_error", gridLat, gridLon, status: err.status, error: err.message }));
+    return plainText(502, err.status ? `Weather API error: ${err.status}` : "Failed to fetch weather data");
+  }
+
+  const forecastData = isCelsius ? metricForecast : convertMetricForecastToImperial(metricForecast);
+
+  const model = buildWeatherModel(forecastData, {
+    latitude: latRounded,
+    longitude: lonRounded,
+    address,
+    minUV,
+    minAqi,
+    aqiData,
+    alertsData,
+    includeNow,
+    includeAllDay,
+    includePrecip,
+    includeWind,
+    includeSun,
+    verbose,
+    maxDays
+  });
+
+  const payload = wantsJson
+    ? JSON.stringify(model)
+    : buildWeatherIcs(model, address, quantizedStampDate(CAL_TTL_SEC));
+
+  return sendFeedResponse(
+    request,
+    canonicalKey,
+    CAL_CACHE_CONTROL,
+    wantsJson ? "application/json; charset=utf-8" : "text/calendar; charset=utf-8",
+    wantsJson ? null : "attachment; filename=sunblock.ics",
+    payload,
+    ctx
+  );
+}
+
+async function handleTide(request, url, ctx) {
+  const q = url.searchParams;
+  let station = "8443970";
+  if (q.has("id")) {
+    const candidate = String(q.get("id")).trim();
+    if (!/^[A-Za-z0-9_-]{1,20}$/.test(candidate)) {
+      return plainText(400, "Invalid station id");
+    }
+    station = candidate;
+  }
+
+  let loc = q.get("loc") ? sanitizeSingleLine(q.get("loc")) : "";
+  const explicitTz = q.get("tz") ? sanitizeTimeZone(q.get("tz"), "") : "";
+  const rawUnits = (q.get("units") || "").trim().toLowerCase();
+  const isMetric = rawUnits === "m" || rawUnits === "metric";
+  const noaaUnits = isMetric ? "metric" : "english";
+  const unitLabel = isMetric ? "m" : "ft";
+  const maxDays = parseDays(q.get("days"), 14);
+  const fetchDays = maxDays <= 14 ? 14 : 16;
+  const includeNow = parseBoolOption(q.get("now"), true);
+  const includeAllDay = parseBoolOption(q.get("allday"), true);
+  const mode = parseTideMode(q.get("mode"));
+  const wantsJson = (q.get("format") || "").toLowerCase() === "json";
+
+  const canonicalKey = `/v1/tide?id=${encodeURIComponent(station)}&l=${encodeURIComponent(loc)}&tz=${encodeURIComponent(explicitTz)}&u=${noaaUnits}&d=${maxDays}&f=${includeNow ? 1 : 0}${includeAllDay ? 1 : 0}&m=${mode}&fmt=${wantsJson ? "j" : "i"}`;
+
+  const cached = await matchCachedFeedResponse(request, canonicalKey);
+  if (cached) return cached;
+
+  const beginDate = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10).replace(/-/g, "");
+  const endDate = new Date(Date.now() + (fetchDays + 2) * 86400000).toISOString().slice(0, 10).replace(/-/g, "");
+
+  let stationMeta;
+  let forecastData;
+  try {
+    [stationMeta, forecastData] = await Promise.all([
+      (!loc || !explicitTz) ? resolveNoaaStationMeta(station, ctx) : Promise.resolve({ ok: true, name: loc, timezone: explicitTz }),
+      cachedJsonFetch(
+        `/v1/noaa-tide/${encodeURIComponent(station)}/${beginDate}-${endDate}/${noaaUnits}`,
+        TIDE_UPSTREAM_SEC,
+        ctx,
+        async () => {
+          const forecastURL = `https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&begin_date=${beginDate}&end_date=${endDate}&datum=MLLW&station=${encodeURIComponent(station)}&time_zone=lst_ldt&units=${noaaUnits}&application=Sunblock.app&interval=hilo&format=json`;
+          const data = await fetchJsonWithTimeout(
+            forecastURL,
+            { headers: { "User-Agent": USER_AGENT } },
+            FETCH_TIMEOUT_MS,
+            TIDE_UPSTREAM_SEC
+          );
+          if (data.error) {
+            const err = new Error(data.error.message || "Unknown station error");
+            err.noaaMessage = data.error.message;
+            throw err;
+          }
+          if (!Array.isArray(data.predictions)) {
+            throw new Error("Unexpected tide API response");
+          }
+          return data;
+        }
+      )
+    ]);
+  } catch (err) {
+    console.error(JSON.stringify({ event: "tide_upstream_error", station, status: err.status, error: err.message }));
+    if (err.noaaMessage) return plainText(502, `Tide API error: ${err.noaaMessage}`);
+    return plainText(502, err.status ? `Tide API error: ${err.status}` : "Failed to fetch tide data");
+  }
+
+  if (!loc && stationMeta.name) loc = stationMeta.name;
+  const timezone = explicitTz || stationMeta.timezone || "America/New_York";
+
+  const model = buildTideModel(forecastData.predictions, {
+    station,
+    loc,
+    timezone,
+    unitLabel,
+    includeNow,
+    includeAllDay,
+    mode,
+    maxDays
+  });
+
+  const payload = wantsJson
+    ? JSON.stringify(model)
+    : buildTideIcs(model, quantizedStampDate(TIDE_RESP_TTL_SEC));
+
+  return sendFeedResponse(
+    request,
+    canonicalKey,
+    TIDE_CACHE_CONTROL,
+    wantsJson ? "application/json; charset=utf-8" : "text/calendar; charset=utf-8",
+    wantsJson ? null : "attachment; filename=sunblock-tides.ics",
+    payload,
+    ctx
+  );
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+
+    if (pathname === "/tides" || pathname === "/tides/") {
+      return Response.redirect(new URL(`/tide.html${url.search}`, url.origin).toString(), 302);
+    }
+
+    if (pathname === "/cal" || pathname.startsWith("/cal/")) {
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: baseHeaders() });
+      if (request.method !== "GET" && request.method !== "HEAD") return plainText(405, "Method Not Allowed");
+      return handleCal(request, url, env, ctx);
+    }
+
+    if (pathname === "/tide" || pathname.startsWith("/tide/")) {
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: baseHeaders() });
+      if (request.method !== "GET" && request.method !== "HEAD") return plainText(405, "Method Not Allowed");
+      return handleTide(request, url, ctx);
+    }
+
+    if (env?.ASSETS) {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (assetRes.status !== 404) return assetRes;
+      // Clean fallback for SPA-style unknown paths: serve index.html
+      if (!pathname.includes(".")) {
+        return env.ASSETS.fetch(new Request(new URL("/", url.origin), request));
+      }
+      return assetRes;
+    }
+
+    return plainText(404, "Not Found");
+  }
+};

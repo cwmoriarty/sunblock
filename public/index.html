@@ -21,6 +21,7 @@
   <meta name="twitter:image" content="https://sunblock.app/og-preview.png">
   <link rel="preconnect" href="https://api.open-meteo.com" crossorigin>
   <link rel="stylesheet" href="./sunblock.css">
+  <link rel="modulepreload" href="./sunblock-engine.js">
   <link rel="modulepreload" href="./sunblock-core.js">
 </head>
 
@@ -125,6 +126,11 @@
             <span id="calSyncText">Loading</span>
           </span>
         </div>
+
+        <nav class="mode-segment" aria-label="Calendar mode">
+          <a href="/" aria-current="page">Weather</a>
+          <a id="tidesModeLink" href="/tide.html">Tides</a>
+        </nav>
 
         <div class="cal-toolbar-right">
           <fieldset class="unit-segment">
@@ -407,6 +413,10 @@
       googleCalBtn.href = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}`;
       outlookCalLink.href = buildOutlookSubscribeUrl(httpsUrl, calTitle);
       downloadIcsLink.href = httpsUrl;
+      const tidesLink = document.getElementById("tidesModeLink");
+      if (tidesLink && state.resolved) {
+        tidesLink.href = `/tide.html?lat=${state.lat.toFixed(2)}&lon=${state.lon.toFixed(2)}`;
+      }
 
       if (state.resolved && state.persistPrefs) {
         saveState(STORAGE_KEY, {

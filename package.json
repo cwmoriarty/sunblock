@@ -1,0 +1,17 @@
+{
+  "name": "sunblock",
+  "version": "0.6.1",
+  "private": true,
+  "type": "module",
+  "description": "Sunblock weather and NOAA tide calendar feeds on Cloudflare Workers",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "deploy:dry-run": "wrangler deploy --dry-run",
+    "test": "node --test test/*.test.js",
+    "check": "node --check worker.js && node --check public/sunblock-engine.js && node --check public/sunblock-core.js && npm test"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
+}

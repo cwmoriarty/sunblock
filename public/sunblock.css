@@ -303,6 +303,7 @@
     flex-direction: column;
     justify-content: center;
     width: 94%;
+    min-width: 0;
     max-width: 48rem;
     margin: 0 auto;
     padding-block: clamp(1.75rem, 4.5vh, 3.5rem) clamp(2.5rem, 5.5vh, 4rem);
@@ -702,14 +703,47 @@
   }
 
   /* Native radio segmented control styled via :has(:checked) */
-  .unit-segment {
+  .unit-segment,
+  .mode-segment {
     display: inline-flex;
+    align-items: center;
     border: 1px solid var(--border);
     border-radius: 0.375rem;
     background: var(--raised);
     padding: 2px;
     margin: 0;
     gap: 2px;
+  }
+
+  .mode-segment a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 1.5rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    padding: 0.125rem 0.625rem;
+    border-radius: 0.25rem;
+    color: var(--text-sec);
+    text-decoration: none;
+    user-select: none;
+    transition: background-color 140ms var(--ease), color 140ms var(--ease);
+  }
+
+  .mode-segment a:hover:not([aria-current="page"]) {
+    color: var(--text);
+  }
+
+  .mode-segment a[aria-current="page"] {
+    background: var(--seg-active);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
+
+  .mode-segment a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   .unit-segment label {
@@ -1599,6 +1633,7 @@
   @media (pointer: coarse) {
     .locate-btn,
     .unit-segment label,
+    .mode-segment a,
     .cal-nav-btn,
     .station-pill,
     .inspector-close {
@@ -1614,6 +1649,7 @@
     .btn-google,
     .copy-btn,
     .unit-segment,
+    .mode-segment,
     .cal-nav-group,
     .station-pill,
     .event-inspector {

@@ -5,11 +5,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <title>Sunblock Tide 0.6a — NOAA Tide Calendar</title>
+  <title>Sunblock 0.6a — Tide Calendar</title>
   <meta name="description" content="High and low NOAA tide predictions inside Apple Calendar, Google Calendar, and Outlook without marking you busy.">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <meta property="og:title" content="Sunblock Tide — NOAA Tide Calendar">
+  <meta property="og:title" content="Sunblock — Tide Calendar">
   <meta property="og:description" content="Subscribe to exact high and low NOAA tide forecasts in Apple Calendar, Google Calendar, and Outlook.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sunblock.app/tide.html">
@@ -21,6 +21,7 @@
   <meta name="twitter:image" content="https://sunblock.app/og-preview.png">
   <link rel="preconnect" href="https://api.tidesandcurrents.noaa.gov" crossorigin>
   <link rel="stylesheet" href="./sunblock.css">
+  <link rel="modulepreload" href="./sunblock-engine.js">
   <link rel="modulepreload" href="./sunblock-core.js">
 </head>
 
@@ -28,7 +29,7 @@
   <main class="centered">
     <header class="site-header">
       <h1>
-        Sunblock Tide
+        Sunblock
         <button
           type="button"
           id="waveToggle"
@@ -129,6 +130,11 @@
             <span id="calSyncText">Loading</span>
           </span>
         </div>
+
+        <nav class="mode-segment" aria-label="Calendar mode">
+          <a href="/">Weather</a>
+          <a href="/tide.html" aria-current="page">Tides</a>
+        </nav>
 
         <div class="cal-toolbar-right">
           <fieldset class="unit-segment">
@@ -262,8 +268,6 @@
       <a id="downloadIcsLink" href="" download="sunblock-tides.ics">Download .ics</a>
       <span aria-hidden="true">·</span>
       <button type="button" id="shareStationBtn" class="text-action">Share</button>
-      <span aria-hidden="true">·</span>
-      <a href="/">Weather Calendar</a>
       <span aria-hidden="true">·</span>
       <a href="/legal.html">Terms</a>
     </div>
@@ -957,6 +961,8 @@
       const qId = urlParams.get("id");
       const qLoc = urlParams.get("loc");
       const qTz = urlParams.get("tz");
+      const qLat = Number.parseFloat(urlParams.get("lat"));
+      const qLon = Number.parseFloat(urlParams.get("lon"));
       const qUnits = urlParams.get("units")?.toLowerCase();
       const qMode = urlParams.get("mode")?.toLowerCase();
 
@@ -1003,6 +1009,17 @@
           }
         }
         return;
+      }
+
+      if (!qId && Number.isFinite(qLat) && Number.isFinite(qLon) && qLat >= -90 && qLat <= 90 && qLon >= -180 && qLon <= 180) {
+        allStations = await stationsPromise;
+        if (allStations.length > 0) {
+          nearbyStations = findNearestTideStations(allStations, qLat, qLon, 6);
+          if (nearbyStations.length > 0) {
+            applyStation(nearbyStations[0], { persist: false });
+            return;
+          }
+        }
       }
 
       const saved = loadSavedState(STORAGE_KEY) || loadSavedState("sunblock_tide_prefs_v1");
