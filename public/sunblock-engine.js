@@ -420,6 +420,164 @@ export function normalizeNwsAlerts(alertData, timeZone, latKey = "0.00", lonKey 
     .map((c) => c.event);
 }
 
+const COMPASS_DEGREES = {
+  N: 0, NNE: 22.5, NE: 45, ENE: 67.5, E: 90, ESE: 112.5, SE: 135, SSE: 157.5,
+  S: 180, SSW: 202.5, SW: 225, WSW: 247.5, W: 270, WNW: 292.5, NW: 315, NNW: 337.5
+};
+
+function nwsShortForecastToWmo(text) {
+  const s = String(text || "").toLowerCase();
+  if (/thunder|t-storm|tstm/.test(s)) return 95;
+  if (/freezing rain|sleet|ice pellets/.test(s)) return 66;
+  if (/freezing drizzle/.test(s)) return 56;
+  if (/heavy snow|blizzard/.test(s)) return 75;
+  if (/snow shower/.test(s)) return 85;
+  if (/light snow|flurr/.test(s)) return 71;
+  if (/snow/.test(s)) return 73;
+  if (/heavy rain/.test(s)) return 65;
+  if (/shower/.test(s)) return 80;
+  if (/drizzle/.test(s)) return 51;
+  if (/light rain/.test(s)) return 61;
+  if (/rain/.test(s)) return 63;
+  if (/fog|mist|haze|smoke/.test(s)) return 45;
+  if (/overcast|cloudy/.test(s) && !/partly/.test(s)) return 3;
+  if (/partly/.test(s)) return 2;
+  if (/mostly (sunny|clear)/.test(s)) return 1;
+  if (/sunny|clear|fair/.test(s)) return 0;
+  return 2;
+}
+
+function parseNwsWindKmh(windSpeedStr) {
+  const nums = String(windSpeedStr || "").match(/\d+(?:\.\d+)?/g);
+  if (!nums || nums.length === 0) return 0;
+  const maxVal = Math.max(...nums.map(Number));
+  if (!Number.isFinite(maxVal)) return 0;
+  return /km\/?h/i.test(String(windSpeedStr)) ? maxVal : maxVal * 1.60934;
+}
+
+function estimateApparentTempC(tempC, windKmh, rhPct) {
+  if (!Number.isFinite(tempC)) return tempC;
+  if (tempC <= 10 && windKmh >= 4.8) {
+    return 13.12 + 0.6215 * tempC - 11.37 * (windKmh ** 0.16) + 0.3965 * tempC * (windKmh ** 0.16);
+  }
+  if (tempC >= 27 && Number.isFinite(rhPct) && rhPct >= 40) {
+    const tf = (tempC * 9) / 5 + 32;
+    const hiF = -42.379 + 2.04901523 * tf + 10.14333127 * rhPct - 0.22475541 * tf * rhPct -
+      0.00683783 * tf * tf - 0.05481717 * rhPct * rhPct + 0.00122874 * tf * tf * rhPct +
+      0.00085282 * tf * rhPct * rhPct - 0.00000199 * tf * tf * rhPct * rhPct;
+    return ((hiF - 32) * 5) / 9;
+  }
+  return tempC;
+}
+
+// Convert NOAA/NWS hourly forecast periods (public domain US data) into Open-Meteo metric format
+// so buildWeatherModel renders identical briefings when Open-Meteo is unavailable or US_WEATHER_PROVIDER="nws".
+export function normalizeNwsHourlyForecast(periods, timeZone = "America/New_York") {
+  const list = Array.isArray(periods) ? periods.filter((p) => p && typeof p.startTime === "string") : [];
+  const tz = sanitizeTimeZone(timeZone, "America/New_York");
+
+  const times = [];
+  const temps = [];
+  const appTemps = [];
+  const pProbs = [];
+  const pAmts = [];
+  const isDays = [];
+  const uvs = [];
+  const codes = [];
+  const winds = [];
+  const gusts = [];
+  const dirs = [];
+
+  const dailyMap = new Map();
+
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i];
+    const localIso = p.startTime.slice(0, 16);
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(localIso)) continue;
+    const rawTemp = Number(p.temperature);
+    const tempC = Number.isFinite(rawTemp)
+      ? (String(p.temperatureUnit || "F").toUpperCase() === "C" ? rawTemp : ((rawTemp - 32) * 5) / 9)
+      : NaN;
+    const windKmh = parseNwsWindKmh(p.windSpeed);
+    const rh = Number(p.relativeHumidity?.value);
+    const appC = estimateApparentTempC(tempC, windKmh, rh);
+    const prob = Math.max(0, Math.min(100, Number(p.probabilityOfPrecipitation?.value ?? 0) || 0));
+    const code = nwsShortForecastToWmo(p.shortForecast);
+    const isPrecipCode = code >= 51;
+    const estMm = isPrecipCode && prob >= 45 ? 0.5 : 0;
+    const dayFlag = p.isDaytime ? 1 : 0;
+    const dirDeg = COMPASS_DEGREES[String(p.windDirection || "").trim().toUpperCase()] ?? NaN;
+
+    times.push(localIso);
+    temps.push(tempC);
+    appTemps.push(appC);
+    pProbs.push(prob);
+    pAmts.push(estMm);
+    isDays.push(dayFlag);
+    uvs.push(0);
+    codes.push(code);
+    winds.push(windKmh);
+    gusts.push(windKmh);
+    dirs.push(dirDeg);
+
+    const dKey = localIso.slice(0, 10);
+    let dEntry = dailyMap.get(dKey);
+    if (!dEntry) {
+      dEntry = { sunrise: "", sunset: "", precipProbMax: 0, precipSum: 0 };
+      dailyMap.set(dKey, dEntry);
+    }
+    if (prob > dEntry.precipProbMax) dEntry.precipProbMax = prob;
+    dEntry.precipSum += estMm;
+    if (i > 0) {
+      const prev = list[i - 1];
+      if (!prev.isDaytime && p.isDaytime && !dEntry.sunrise) dEntry.sunrise = localIso;
+      if (prev.isDaytime && !p.isDaytime && !dEntry.sunset) dEntry.sunset = localIso;
+    }
+  }
+
+  const dailyTime = Array.from(dailyMap.keys());
+  const current = times.length > 0
+    ? {
+        time: times[0],
+        temperature_2m: temps[0],
+        apparent_temperature: appTemps[0],
+        is_day: isDays[0],
+        weather_code: codes[0],
+        wind_speed_10m: winds[0],
+        wind_gusts_10m: gusts[0]
+      }
+    : undefined;
+
+  return {
+    timezone: tz,
+    source: "noaa-nws",
+    current_units: { temperature_2m: "°C", apparent_temperature: "°C", wind_speed_10m: "km/h", wind_gusts_10m: "km/h" },
+    hourly_units: { temperature_2m: "°C", apparent_temperature: "°C", wind_speed_10m: "km/h", wind_gusts_10m: "km/h", precipitation: "mm" },
+    daily_units: { precipitation_sum: "mm" },
+    current,
+    hourly: {
+      time: times,
+      temperature_2m: temps,
+      apparent_temperature: appTemps,
+      precipitation_probability: pProbs,
+      precipitation: pAmts,
+      is_day: isDays,
+      uv_index: uvs,
+      weather_code: codes,
+      wind_speed_10m: winds,
+      wind_gusts_10m: gusts,
+      wind_direction_10m: dirs
+    },
+    daily: {
+      time: dailyTime,
+      sunrise: dailyTime.map((k) => dailyMap.get(k).sunrise),
+      sunset: dailyTime.map((k) => dailyMap.get(k).sunset),
+      precipitation_sum: dailyTime.map((k) => dailyMap.get(k).precipSum),
+      precipitation_probability_max: dailyTime.map((k) => dailyMap.get(k).precipProbMax)
+    }
+  };
+}
+
 // Convert a cached metric Open-Meteo payload to Imperial (°F, mph, in) in <0.1 ms so
 // metric and imperial requests share a single upstream API call and cache entry.
 export function convertMetricForecastToImperial(metricData) {

@@ -17,10 +17,16 @@
       "/tides"
     ]
   },
+  "kv_namespaces": [
+    {
+      "binding": "WEATHER_KV",
+      "id": "d6e96c267039472187ca7a0ad8f6622f"
+    }
+  ],
   "routes": [
     {
-      "pattern": "sunblock.app/*",
-      "zone_name": "sunblock.app"
+      "pattern": "sunblock.app",
+      "custom_domain": true
     }
   ],
   "observability": {

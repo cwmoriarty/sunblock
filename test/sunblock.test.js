@@ -13,6 +13,7 @@ import {
   foldIcsLine,
   localIsoToUtc,
   noaaStationToTimeZone,
+  normalizeNwsHourlyForecast,
   parseMinAqi,
   sanitizeTimeZone
 } from "../public/sunblock-engine.js";
@@ -382,6 +383,81 @@ test("Cloudflare Worker handles /cal, /tide, /tides redirect, ETag/304, CORS, an
     );
     assert.equal(assetRes.status, 200);
     assert.equal(await assetRes.text(), "<html>ok</html>");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("WEATHER_KV L2 cache, stale-if-error, zero-upstream US ZIP lookup, and automatic US NOAA/NWS fallback", async () => {
+  const originalFetch = globalThis.fetch;
+  const kvStore = new Map();
+  kvStore.set("zip:01", JSON.stringify({ "01915": [42.5704, -70.8677] }));
+  const mockKv = {
+    async get(key, type) {
+      const val = kvStore.get(key);
+      if (val === undefined) return null;
+      return type === "json" ? JSON.parse(val) : val;
+    },
+    async put(key, val) {
+      kvStore.set(key, val);
+    }
+  };
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+  const calls = [];
+
+  const nwsPeriods = Array.from({ length: 24 }, (_, h) => ({
+    startTime: `2026-12-29T${String(h).padStart(2, "0")}:00:00-05:00`,
+    isDaytime: h >= 7 && h <= 16,
+    temperature: h === 14 ? 50 : 36,
+    temperatureUnit: "F",
+    probabilityOfPrecipitation: { value: h === 15 ? 70 : 10 },
+    relativeHumidity: { value: 60 },
+    windSpeed: "12 mph",
+    windDirection: "NW",
+    shortForecast: h === 15 ? "Rain Showers" : "Sunny"
+  }));
+
+  // Verify pure normalizeNwsHourlyForecast
+  const norm = normalizeNwsHourlyForecast(nwsPeriods, "America/New_York");
+  assert.equal(norm.timezone, "America/New_York");
+  assert.equal(norm.hourly.time.length, 24);
+  assert.equal(Math.round(norm.hourly.temperature_2m[14]), 10);
+  assert.equal(norm.hourly.weather_code[15], 80);
+
+  // 1. Open-Meteo returns 429 -> US ZIP 01915 resolves from KV (no Zippopotam call!) and auto-falls back to NWS
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    calls.push(u);
+    if (u.includes("open-meteo.com")) return new Response("Rate limited", { status: 429 });
+    if (u.includes("api.weather.gov/points/")) {
+      return new Response(JSON.stringify({ properties: { timeZone: "America/New_York", forecastHourly: "https://api.weather.gov/gridpoints/BOX/76,111/forecast/hourly" } }), { status: 200 });
+    }
+    if (u.includes("forecast/hourly")) {
+      return new Response(JSON.stringify({ properties: { periods: nwsPeriods } }), { status: 200 });
+    }
+    if (u.includes("alerts/active")) {
+      return new Response(JSON.stringify({ features: [] }), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch: ${u}`);
+  };
+
+  try {
+    const res1 = await worker.fetch(new Request("https://sunblock.app/cal?zip=01915&days=1"), { WEATHER_KV: mockKv }, ctx);
+    await Promise.all(pending);
+    assert.equal(res1.status, 200);
+    const body1 = await res1.text();
+    assert.ok(body1.includes("BEGIN:VCALENDAR\r\n"));
+    assert.ok(body1.includes("↑ 50°F"));
+    assert.ok(!calls.some((u) => u.includes("zippopotam")), "US ZIP must resolve from WEATHER_KV without Zippopotam");
+    assert.ok(calls.some((u) => u.includes("forecast/hourly")), "Must fall back to NOAA/NWS when Open-Meteo returns 429");
+
+    // 2. Stale KV entry served when BOTH Open-Meteo and NWS fail
+    kvStore.set("c:/v1/om-weather/42.6,-70.9,14", JSON.stringify({ data: norm, freshUntil: Date.now() - 1000 }));
+    globalThis.fetch = async () => new Response("Down", { status: 503 });
+    const res2 = await worker.fetch(new Request("https://sunblock.app/cal?lat=42.57&lon=-70.87&loc=Beverly&days=1"), { WEATHER_KV: mockKv }, ctx);
+    assert.equal(res2.status, 200);
+    assert.ok((await res2.text()).includes("↑ 50°F"));
   } finally {
     globalThis.fetch = originalFetch;
   }

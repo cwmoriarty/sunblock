@@ -1,6 +1,6 @@
 // Sunblock Cloudflare Worker — edge /cal and /tide .ics/JSON feeds + Static Assets.
-// Uses shared public/sunblock-engine.js (single source of truth with browser preview)
-// and Cloudflare's native edge Cache API + automatic Brotli/gzip compression.
+// Uses shared public/sunblock-engine.js, 2-tier caching (L1 caches.default + L2 global WEATHER_KV
+// with stale-if-error fallback), edge US Census ZIP lookup, and automatic US NOAA/NWS fallback.
 
 import {
   buildTideIcs,
@@ -10,6 +10,7 @@ import {
   convertMetricForecastToImperial,
   isUsCoordinates,
   noaaStationToTimeZone,
+  normalizeNwsHourlyForecast,
   parseBoolOption,
   parseDays,
   parseMinAqi,
@@ -22,17 +23,22 @@ import {
 const FETCH_TIMEOUT_MS = 7000;
 const NWS_TIMEOUT_MS = 3500;
 
-const CAL_TTL_SEC = 900;        // 15 min response cache
-const WEATHER_TTL_SEC = 1800;   // 30 min Open-Meteo grid cache
-const AQI_TTL_SEC = 2700;       // 45 min AQI cache
-const NWS_TTL_SEC = 900;        // 15 min NWS alert cache
-const TIDE_RESP_TTL_SEC = 3600; // 1 hr tide response cache
-const TIDE_UPSTREAM_SEC = 14400; // 4 hr NOAA predictions cache
-const GEO_TTL_SEC = 86400;      // 24 hr geocode / station metadata cache
+const CAL_TTL_SEC = 900;           // 15 min response cache
+const WEATHER_TTL_SEC = 1800;      // 30 min fresh weather cache
+const WEATHER_STALE_SEC = 21600;   // 6 hr global KV stale-if-error grace
+const AQI_TTL_SEC = 2700;          // 45 min AQI cache
+const AQI_STALE_SEC = 21600;       // 6 hr AQI stale grace
+const NWS_TTL_SEC = 900;           // 15 min NWS alert cache
+const NWS_STALE_SEC = 7200;        // 2 hr NWS alert stale grace
+const NWS_POINTS_TTL_SEC = 2592000; // 30 day NWS gridpoints lookup
+const TIDE_RESP_TTL_SEC = 3600;    // 1 hr tide response cache
+const TIDE_UPSTREAM_SEC = 14400;   // 4 hr NOAA predictions cache
+const TIDE_STALE_SEC = 86400;      // 24 hr NOAA stale grace
+const GEO_TTL_SEC = 86400;         // 24 hr geocode / station metadata cache
 
 // No s-maxage: per RFC 9111 §4.2.4, omitting s-maxage allows Cloudflare stale-while-revalidate & stale-if-error.
-const CAL_CACHE_CONTROL = `public, max-age=${CAL_TTL_SEC}, stale-while-revalidate=3600, stale-if-error=21600`;
-const TIDE_CACHE_CONTROL = `public, max-age=${TIDE_RESP_TTL_SEC}, stale-while-revalidate=14400, stale-if-error=86400`;
+const CAL_CACHE_CONTROL = `public, max-age=${CAL_TTL_SEC}, stale-while-revalidate=3600, stale-if-error=${WEATHER_STALE_SEC}`;
+const TIDE_CACHE_CONTROL = `public, max-age=${TIDE_RESP_TTL_SEC}, stale-while-revalidate=14400, stale-if-error=${TIDE_STALE_SEC}`;
 
 const USER_AGENT = "SunblockApp/0.6a (+https://sunblock.app)";
 
@@ -99,27 +105,62 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT
   }
 }
 
-// Per-POP shared JSON cache via Cloudflare Cache API (non-blocking put via ctx.waitUntil).
-async function cachedJsonFetch(cacheKeyPath, ttlSec, ctx, fetcher, shouldCache = null) {
+// 2-tier cache: L1 per-POP caches.default + L2 global cross-POP WEATHER_KV with stale-if-error fallback.
+async function cachedJsonFetch(cacheKeyPath, ttlSec, env, ctx, fetcher, options = {}) {
+  const { shouldCache = null, staleSec = 0, useKv = true } = options;
   const cache = getDefaultCache();
   const cacheReq = cache ? new Request(`https://cache.sunblock.app${cacheKeyPath}`) : null;
+  const kv = useKv && env?.WEATHER_KV ? env.WEATHER_KV : null;
+  const kvKey = `c:${cacheKeyPath}`;
 
   if (cache && cacheReq) {
     const hit = await cache.match(cacheReq);
-    if (hit) {
-      return await hit.json();
+    if (hit) return await hit.json();
+  }
+
+  let staleData;
+  if (kv) {
+    try {
+      const kvEntry = await kv.get(kvKey, "json");
+      if (kvEntry && Object.prototype.hasOwnProperty.call(kvEntry, "data")) {
+        if (kvEntry.freshUntil > Date.now()) {
+          if (cache && cacheReq) {
+            const remSec = Math.max(60, Math.floor((kvEntry.freshUntil - Date.now()) / 1000));
+            ctx.waitUntil(cache.put(cacheReq, new Response(JSON.stringify(kvEntry.data), {
+              headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${remSec}` }
+            })));
+          }
+          return kvEntry.data;
+        }
+        staleData = kvEntry.data;
+      }
+    } catch (err) {
+      console.error(JSON.stringify({ event: "kv_read_error", key: kvKey, error: err.message }));
     }
   }
 
-  const data = await fetcher();
-  if (cache && cacheReq && (!shouldCache || shouldCache(data))) {
-    const cacheResp = new Response(JSON.stringify(data), {
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": `public, max-age=${ttlSec}`
-      }
-    });
-    ctx.waitUntil(cache.put(cacheReq, cacheResp));
+  let data;
+  try {
+    data = await fetcher();
+  } catch (err) {
+    if (staleData !== undefined) {
+      console.error(JSON.stringify({ event: "serving_kv_stale", key: kvKey, error: err.message }));
+      return staleData;
+    }
+    throw err;
+  }
+
+  if (!shouldCache || shouldCache(data)) {
+    if (cache && cacheReq) {
+      ctx.waitUntil(cache.put(cacheReq, new Response(JSON.stringify(data), {
+        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${ttlSec}` }
+      })));
+    }
+    if (kv) {
+      const kvTtl = Math.max(60, ttlSec + staleSec);
+      const envelope = JSON.stringify({ data, freshUntil: Date.now() + ttlSec * 1000 });
+      ctx.waitUntil(kv.put(kvKey, envelope, { expirationTtl: kvTtl }).catch(() => {}));
+    }
   }
   return data;
 }
@@ -138,12 +179,83 @@ function openMeteoAqiUrl(gridLat, gridLon, env) {
   return `${host}/v1/air-quality?latitude=${gridLat}&longitude=${gridLon}&forecast_days=7&hourly=us_aqi,pm2_5&timezone=auto${keyPart}`;
 }
 
+// Public-domain US NOAA/NWS hourly forecast adapter (used as automatic US fallback or opt-in primary).
+async function fetchNwsMetricForecast(gridLat, gridLon, env, ctx) {
+  const nwsHeaders = { "User-Agent": USER_AGENT, Accept: "application/geo+json" };
+  const pointMeta = await cachedJsonFetch(
+    `/v1/nws-points/${gridLat},${gridLon}`,
+    NWS_POINTS_TTL_SEC,
+    env,
+    ctx,
+    async () => {
+      const p = await fetchJsonWithTimeout(`https://api.weather.gov/points/${gridLat},${gridLon}`, { headers: nwsHeaders }, FETCH_TIMEOUT_MS, NWS_POINTS_TTL_SEC);
+      const hourlyUrl = p?.properties?.forecastHourly;
+      if (!hourlyUrl) throw new Error("Missing NWS forecastHourly URL");
+      return { hourlyUrl, timeZone: p.properties.timeZone || "America/New_York" };
+    },
+    { staleSec: NWS_POINTS_TTL_SEC }
+  );
+
+  const hourlyResp = await cachedJsonFetch(
+    `/v1/nws-hourly/${gridLat},${gridLon}`,
+    WEATHER_TTL_SEC,
+    env,
+    ctx,
+    async () => {
+      const fh = await fetchJsonWithTimeout(pointMeta.hourlyUrl, { headers: nwsHeaders }, FETCH_TIMEOUT_MS, WEATHER_TTL_SEC);
+      if (!Array.isArray(fh?.properties?.periods) || fh.properties.periods.length === 0) {
+        throw new Error("Empty NWS hourly periods");
+      }
+      return fh.properties.periods;
+    },
+    { staleSec: WEATHER_STALE_SEC }
+  );
+
+  return normalizeNwsHourlyForecast(hourlyResp, pointMeta.timeZone);
+}
+
+// Zero-upstream US Census ZCTA5 ZIP centroid lookup backed by 99 prefix buckets in WEATHER_KV + L1 cache.
+async function lookupUsZipFromKv(zip, env, ctx) {
+  if (!env?.WEATHER_KV || !/^\d{5}$/.test(zip)) return null;
+  const prefix = zip.slice(0, 2);
+  const cache = getDefaultCache();
+  const cacheReq = cache ? new Request(`https://cache.sunblock.app/v1/zip-bucket/${prefix}`) : null;
+
+  let bucket = null;
+  if (cache && cacheReq) {
+    const hit = await cache.match(cacheReq);
+    if (hit) bucket = await hit.json();
+  }
+  if (!bucket) {
+    try {
+      bucket = await env.WEATHER_KV.get(`zip:${prefix}`, "json");
+      if (bucket && cache && cacheReq) {
+        ctx.waitUntil(cache.put(cacheReq, new Response(JSON.stringify(bucket), {
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${GEO_TTL_SEC}` }
+        })));
+      }
+    } catch {
+      return null;
+    }
+  }
+  const pair = bucket?.[zip];
+  if (Array.isArray(pair) && pair.length >= 2 && Number.isFinite(pair[0]) && Number.isFinite(pair[1])) {
+    return { lat: pair[0], lon: pair[1] };
+  }
+  return null;
+}
+
 async function geocodeAddress(input, env, ctx) {
   const query = sanitizeSingleLine(input, 100);
   if (!query) return null;
 
+  if (/^\d{5}$/.test(query)) {
+    const kvCoords = await lookupUsZipFromKv(query, env, ctx);
+    if (kvCoords) return kvCoords;
+  }
+
   const keyPath = `/v1/geo/${encodeURIComponent(query.toLowerCase())}`;
-  return cachedJsonFetch(keyPath, GEO_TTL_SEC, ctx, async () => {
+  return cachedJsonFetch(keyPath, GEO_TTL_SEC, env, ctx, async () => {
     if (/^\d{5}$/.test(query)) {
       try {
         const zipData = await fetchJsonWithTimeout(`https://api.zippopotam.us/us/${query}`, {}, FETCH_TIMEOUT_MS, GEO_TTL_SEC);
@@ -185,12 +297,12 @@ async function geocodeAddress(input, env, ctx) {
     }
 
     return null;
-  }, (val) => val !== null);
+  }, { shouldCache: (val) => val !== null, staleSec: GEO_TTL_SEC });
 }
 
-async function resolveNoaaStationMeta(station, ctx) {
+async function resolveNoaaStationMeta(station, env, ctx) {
   const keyPath = `/v1/noaa-station/${encodeURIComponent(station)}`;
-  return cachedJsonFetch(keyPath, GEO_TTL_SEC, ctx, async () => {
+  return cachedJsonFetch(keyPath, GEO_TTL_SEC, env, ctx, async () => {
     try {
       const data = await fetchJsonWithTimeout(
         `https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/${encodeURIComponent(station)}.json`,
@@ -206,7 +318,7 @@ async function resolveNoaaStationMeta(station, ctx) {
     } catch {
       return { ok: false, name: "", timezone: "America/New_York" };
     }
-  }, (val) => Boolean(val && val.ok));
+  }, { shouldCache: (val) => Boolean(val && val.ok), staleSec: GEO_TTL_SEC * 7 });
 }
 
 function decodeBase64Json(raw) {
@@ -326,57 +438,75 @@ async function handleCal(request, url, env, ctx) {
   const cached = await matchCachedFeedResponse(request, canonicalKey, CAL_CACHE_CONTROL);
   if (cached) return cached;
 
-  const shouldFetchNws = includeAlerts && !verbose && isUsCoordinates(gridLat, gridLon);
+  const isUs = isUsCoordinates(gridLat, gridLon);
+  const preferNws = isUs && !verbose && String(env?.US_WEATHER_PROVIDER || "").toLowerCase() === "nws";
+  const shouldFetchNwsAlerts = includeAlerts && !verbose && isUs;
+
+  const fetchOpenMeteo = () => cachedJsonFetch(
+    `/v1/om-weather/${gridLat},${gridLon},${fetchDays}`,
+    WEATHER_TTL_SEC,
+    env,
+    ctx,
+    async () => {
+      const data = await fetchJsonWithTimeout(
+        openMeteoWeatherUrl(gridLat, gridLon, fetchDays, env),
+        {},
+        FETCH_TIMEOUT_MS,
+        WEATHER_TTL_SEC
+      );
+      if (!data.hourly || !Array.isArray(data.hourly.time)) {
+        throw new Error("Unexpected weather API response");
+      }
+      return data;
+    },
+    { staleSec: WEATHER_STALE_SEC }
+  );
 
   let metricForecast;
   let aqiData = null;
   let alertsData = null;
   try {
-    const weatherPromise = cachedJsonFetch(
-      `/v1/om-weather/${gridLat},${gridLon},${fetchDays}`,
-      WEATHER_TTL_SEC,
-      ctx,
-      async () => {
-        const data = await fetchJsonWithTimeout(
-          openMeteoWeatherUrl(gridLat, gridLon, fetchDays, env),
-          {},
-          FETCH_TIMEOUT_MS,
-          WEATHER_TTL_SEC
-        );
-        if (!data.hourly || !Array.isArray(data.hourly.time)) {
-          throw new Error("Unexpected weather API response");
-        }
-        return data;
-      }
-    );
+    const weatherPromise = preferNws
+      ? fetchNwsMetricForecast(gridLat, gridLon, env, ctx).catch(() => fetchOpenMeteo())
+      : fetchOpenMeteo().catch(async (err) => {
+          if (isUs && !verbose) {
+            console.error(JSON.stringify({ event: "open_meteo_fallback_to_nws", gridLat, gridLon, error: err.message }));
+            return await fetchNwsMetricForecast(gridLat, gridLon, env, ctx);
+          }
+          throw err;
+        });
 
     const aqiPromise = Number.isFinite(minAqi)
       ? cachedJsonFetch(
           `/v1/om-aqi/${gridLat},${gridLon}`,
           AQI_TTL_SEC,
+          env,
           ctx,
-          async () => fetchJsonWithTimeout(openMeteoAqiUrl(gridLat, gridLon, env), {}, FETCH_TIMEOUT_MS, AQI_TTL_SEC)
+          async () => fetchJsonWithTimeout(openMeteoAqiUrl(gridLat, gridLon, env), {}, FETCH_TIMEOUT_MS, AQI_TTL_SEC),
+          { staleSec: AQI_STALE_SEC }
         ).catch((err) => {
           console.error(JSON.stringify({ event: "aqi_error", gridLat, gridLon, error: err.message }));
           return null;
         })
       : Promise.resolve(null);
 
-    const nwsPromise = shouldFetchNws
+    const nwsAlertsPromise = shouldFetchNwsAlerts
       ? cachedJsonFetch(
           `/v1/nws-alerts/${gridLat},${gridLon}`,
           NWS_TTL_SEC,
+          env,
           ctx,
           async () => fetchJsonWithTimeout(
             `https://api.weather.gov/alerts/active?point=${gridLat},${gridLon}`,
             { headers: { "User-Agent": USER_AGENT, Accept: "application/geo+json" } },
             NWS_TIMEOUT_MS,
             NWS_TTL_SEC
-          )
+          ),
+          { staleSec: NWS_STALE_SEC }
         ).catch(() => null)
       : Promise.resolve(null);
 
-    [metricForecast, aqiData, alertsData] = await Promise.all([weatherPromise, aqiPromise, nwsPromise]);
+    [metricForecast, aqiData, alertsData] = await Promise.all([weatherPromise, aqiPromise, nwsAlertsPromise]);
   } catch (err) {
     console.error(JSON.stringify({ event: "cal_upstream_error", gridLat, gridLon, status: err.status, error: err.message }));
     return plainText(502, err.status ? `Weather API error: ${err.status}` : "Failed to fetch weather data");
@@ -416,7 +546,7 @@ async function handleCal(request, url, env, ctx) {
   );
 }
 
-async function handleTide(request, url, ctx) {
+async function handleTide(request, url, env, ctx) {
   const q = url.searchParams;
   let station = "8443970";
   if (q.has("id")) {
@@ -452,10 +582,11 @@ async function handleTide(request, url, ctx) {
   let forecastData;
   try {
     [stationMeta, forecastData] = await Promise.all([
-      (!loc || !explicitTz) ? resolveNoaaStationMeta(station, ctx) : Promise.resolve({ ok: true, name: loc, timezone: explicitTz }),
+      (!loc || !explicitTz) ? resolveNoaaStationMeta(station, env, ctx) : Promise.resolve({ ok: true, name: loc, timezone: explicitTz }),
       cachedJsonFetch(
         `/v1/noaa-tide/${encodeURIComponent(station)}/${beginDate}-${endDate}/${noaaUnits}`,
         TIDE_UPSTREAM_SEC,
+        env,
         ctx,
         async () => {
           const forecastURL = `https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&begin_date=${beginDate}&end_date=${endDate}&datum=MLLW&station=${encodeURIComponent(station)}&time_zone=lst_ldt&units=${noaaUnits}&application=Sunblock.app&interval=hilo&format=json`;
@@ -474,7 +605,8 @@ async function handleTide(request, url, ctx) {
             throw new Error("Unexpected tide API response");
           }
           return data;
-        }
+        },
+        { staleSec: TIDE_STALE_SEC }
       )
     ]);
   } catch (err) {
@@ -530,7 +662,7 @@ export default {
     if (pathname === "/tide" || pathname.startsWith("/tide/")) {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: baseHeaders() });
       if (request.method !== "GET" && request.method !== "HEAD") return plainText(405, "Method Not Allowed");
-      return handleTide(request, url, ctx);
+      return handleTide(request, url, env, ctx);
     }
 
     if (env?.ASSETS) {
@@ -542,7 +674,6 @@ export default {
       }
       const assetRes = await env.ASSETS.fetch(request);
       if (assetRes.status !== 404) return assetRes;
-      // Clean fallback for SPA-style unknown paths: serve index.html
       if (!pathname.includes(".")) {
         return env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), request));
       }
