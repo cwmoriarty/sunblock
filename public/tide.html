@@ -782,11 +782,19 @@
             : `${ev.summary} · ${clock}`;
 
           let visibleText = fullLabel;
-          if (isNarrow && ev.kind !== "now" && clock) {
-            const shortClock = clock.replace(" AM", "a").replace(" PM", "p");
-            const arrow = ev.kind === "high" ? "↑" : "↓";
-            const heightStr = Number.isFinite(ev.height) ? `${ev.height.toFixed(decimals)} ${unitLabel}` : "";
-            visibleText = heightStr ? `${shortClock} ${arrow} ${heightStr}` : `${shortClock} ${ev.summary}`;
+          if (isNarrow) {
+            if (ev.kind === "now") {
+              visibleText = ev.summary
+                .replace("→ High ", "↑ ")
+                .replace("→ Low ", "↓ ")
+                .replace(" AM", "a")
+                .replace(" PM", "p");
+            } else if (clock) {
+              const shortClock = clock.replace(" AM", "a").replace(" PM", "p");
+              const arrow = ev.kind === "high" ? "↑" : "↓";
+              const heightStr = Number.isFinite(ev.height) ? `${ev.height.toFixed(decimals)} ${unitLabel}` : "";
+              visibleText = heightStr ? `${shortClock} ${arrow} ${heightStr}` : `${shortClock} ${ev.summary}`;
+            }
           }
 
           textEl.textContent = visibleText;

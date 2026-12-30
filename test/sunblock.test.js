@@ -580,13 +580,16 @@ test("Cloudflare Worker handles /cal, /tide, /geo, /health, /api/*, strict valid
     const tideBody = await tideRes.text();
     assert.ok(tideBody.includes("Sunblock Tides (Beverly Harbor\\, MA)"));
 
-    // 9. Static asset fallback via env.ASSETS + true 404 for unknown routes
+    // 9. Static asset fallback via env.ASSETS with HTML security headers + true 404 for unknown routes
     const assetRes = await worker.fetch(
       new Request("https://sunblock.app/"),
       { ASSETS: { fetch: async () => new Response("<html>ok</html>", { status: 200 }) } },
       ctx
     );
     assert.equal(assetRes.status, 200);
+    assert.equal(assetRes.headers.get("x-frame-options"), "DENY");
+    assert.ok(assetRes.headers.get("strict-transport-security").includes("max-age=31536000"));
+    assert.ok(assetRes.headers.get("content-security-policy").includes("default-src 'self'"));
     assert.equal(await assetRes.text(), "<html>ok</html>");
 
     const notFound = await worker.fetch(

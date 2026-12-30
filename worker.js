@@ -1119,11 +1119,29 @@ export default {
         if (request.method !== "GET" && request.method !== "HEAD") {
           return plainText(405, "Method Not Allowed");
         }
+        const applyHtmlHeaders = (res) => {
+          const headers = new Headers(res.headers);
+          headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+          headers.set("X-Content-Type-Options", "nosniff");
+          headers.set("X-Frame-Options", "DENY");
+          headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+          headers.set("Permissions-Policy", "geolocation=(self), camera=(), microphone=(), payment=(), usb=()");
+          headers.set(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.open-meteo.com https://air-quality-api.open-meteo.com https://geocoding-api.open-meteo.com https://api.weather.gov https://api.tidesandcurrents.noaa.gov https://api.bigdatacloud.net https://www.google-analytics.com https://*.google-analytics.com https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+          );
+          if (!headers.has("Cache-Control")) {
+            headers.set("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
+          }
+          return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+        };
         if (pathname === "/") {
-          return env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), { method: request.method, headers: request.headers }));
+          const res = await env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), { method: request.method, headers: request.headers }));
+          return applyHtmlHeaders(res);
         }
         if (pathname === "/legal" || pathname === "/legal/") {
-          return env.ASSETS.fetch(new Request(new URL("/legal.html", url.origin), { method: request.method, headers: request.headers }));
+          const res = await env.ASSETS.fetch(new Request(new URL("/legal.html", url.origin), { method: request.method, headers: request.headers }));
+          return applyHtmlHeaders(res);
         }
         const assetRes = await env.ASSETS.fetch(request);
         if (assetRes.status !== 404) return assetRes;

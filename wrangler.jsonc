@@ -9,10 +9,6 @@
     "enabled": true,
     "cross_version_cache": true
   },
-  "limits": {
-    "cpu_ms": 100,
-    "subrequests": 20
-  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
