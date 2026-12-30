@@ -5,31 +5,47 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <title>Sunblock 0.6a — Weather Calendar</title>
+  <meta name="theme-color" content="#fbfbf9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141416" media="(prefers-color-scheme: dark)">
+  <title>Sunblock — Weather Calendar</title>
   <meta name="description" content="Daily high, low, UV, rain, wind, air quality, and sunset forecasts inside Apple Calendar, Google Calendar, and Outlook without marking you busy.">
+  <link rel="canonical" href="https://sunblock.app/">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
   <meta property="og:title" content="Sunblock — Weather Calendar">
   <meta property="og:description" content="Daily high, low, UV, rain, wind, air quality, and sunset forecasts directly in Apple Calendar, Google Calendar, and Outlook.">
   <meta property="og:type" content="website">
-  <meta property="og:url" content="https://sunblock.app">
+  <meta property="og:url" content="https://sunblock.app/">
   <meta property="og:image" content="https://sunblock.app/og-preview.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Sunblock 3-day weather forecast inside Apple Calendar">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://sunblock.app/og-preview.png">
-  <link rel="preconnect" href="https://api.open-meteo.com" crossorigin>
   <link rel="stylesheet" href="./sunblock.css">
   <link rel="modulepreload" href="./sunblock-engine.js">
   <link rel="modulepreload" href="./sunblock-core.js">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "Sunblock",
+      "url": "https://sunblock.app/",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "macOS, iOS, Web, Android, Windows",
+      "description": "Free weather calendar subscriptions for Apple Calendar, Google Calendar, and Outlook.",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "author": { "@type": "Person", "name": "cwmoriarty", "url": "https://cwmoriarty.com" }
+    }
+  </script>
 </head>
 
 <body>
   <main class="centered">
     <header class="site-header">
-      <h1>
-        Sunblock
+      <div class="brand-row">
+        <h1>Sunblock</h1>
         <button
           type="button"
           id="sunToggle"
@@ -38,7 +54,7 @@
           aria-controls="urlBoxContainer"
           aria-label="Toggle direct calendar URL"
         >☀️</button>
-      </h1>
+      </div>
 
       <div class="location-bar">
         <span>Weather calendar for</span>
@@ -48,6 +64,7 @@
           class="city-trigger"
           aria-expanded="false"
           aria-controls="locationSearchWrap"
+          aria-label="Detecting location, change city"
         >
           <span id="cityLabel">Detecting location</span>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -88,6 +105,7 @@
           <button type="button" id="cancelSearchBtn" class="search-cancel-btn">Done</button>
         </div>
         <ul id="searchResults" class="search-results" role="listbox" aria-label="Matching locations" hidden></ul>
+        <div id="searchStatus" class="search-status" role="status" aria-live="polite" hidden></div>
       </search>
     </header>
 
@@ -113,6 +131,7 @@
 
     <section class="apple-cal">
       <h2 class="visually-hidden">Apple Calendar 14-day weather preview</h2>
+      <div id="calRangeStatus" class="visually-hidden" role="status" aria-live="polite"></div>
       <div class="cal-toolbar">
         <div class="cal-toolbar-left">
           <span class="traffic-lights" aria-hidden="true">
@@ -121,7 +140,7 @@
             <span class="tl tl-green"></span>
           </span>
           <span id="calMonthTitle" class="cal-month-title">Calendar</span>
-          <span id="calSyncStatus" class="cal-sync-status" data-state="loading">
+          <span id="calSyncStatus" class="cal-sync-status" data-state="loading" role="status" aria-live="polite">
             <span class="sync-dot" aria-hidden="true"></span>
             <span id="calSyncText">Loading</span>
           </span>
@@ -157,7 +176,7 @@
         <div class="cal-gutter-col"></div>
         <div class="cal-day-header" id="dayHeader0">
           <span class="day-name" id="dayName0">Today</span>
-          <span class="day-number active-day" id="dayNum0">-</span>
+          <span class="day-number" id="dayNum0">-</span>
         </div>
         <div class="cal-day-header" id="dayHeader1">
           <span class="day-name" id="dayName1">Tomorrow</span>
@@ -265,17 +284,19 @@
       </div>
     </section>
 
-    <div class="subscribe-buttons">
-      <a id="appleCalBtn" class="btn-apple" href="">Add to Apple Calendar</a>
-      <a id="googleCalBtn" class="btn-google" href="" target="_blank" rel="noopener">Add to Google Calendar</a>
+    <div id="subscribeButtons" class="subscribe-buttons">
+      <a id="appleCalBtn" class="btn-apple btn-primary" href="" aria-disabled="true">Add to Apple Calendar</a>
+      <a id="googleCalBtn" class="btn-google btn-secondary" href="" target="_blank" rel="noopener" aria-disabled="true">Add to Google Calendar</a>
     </div>
 
     <div class="secondary-links">
-      <a id="outlookCalLink" href="" target="_blank" rel="noopener">Outlook</a>
+      <a id="outlookCalLink" href="" target="_blank" rel="noopener" aria-disabled="true">Outlook</a>
+      <span aria-hidden="true">·</span>
+      <a id="outlook365Link" href="" target="_blank" rel="noopener" aria-disabled="true">Outlook 365</a>
       <span aria-hidden="true">·</span>
       <button type="button" id="showUrlAction" class="text-action">Copy calendar URL</button>
       <span aria-hidden="true">·</span>
-      <a id="downloadIcsLink" href="" download="sunblock.ics">Download .ics</a>
+      <a id="downloadIcsLink" href="" download="sunblock.ics" aria-disabled="true">Download .ics</a>
       <span aria-hidden="true">·</span>
       <button type="button" id="shareCityBtn" class="text-action">Share</button>
       <span aria-hidden="true">·</span>
@@ -283,7 +304,7 @@
     </div>
   </main>
 
-  <div id="eventInspector" class="event-inspector" popover="auto" aria-labelledby="inspectorTitle">
+  <dialog id="eventInspector" class="event-inspector" aria-labelledby="inspectorTitle">
     <div class="inspector-head">
       <h2 id="inspectorTitle" class="inspector-title">Forecast event</h2>
       <button type="button" id="inspectorClose" class="inspector-close" aria-label="Close event details">×</button>
@@ -294,7 +315,20 @@
       <span id="inspectorLoc"></span>
       <span>Availability: Free</span>
     </div>
-  </div>
+  </dialog>
+
+  <dialog id="gcalDialog" class="event-inspector gcal-dialog" aria-labelledby="gcalDialogTitle">
+    <div class="inspector-head">
+      <h2 id="gcalDialogTitle" class="inspector-title">Google Calendar on mobile</h2>
+      <button type="button" id="gcalDialogClose" class="inspector-close" aria-label="Close Google Calendar instructions">×</button>
+    </div>
+    <p id="gcalDialogCopyStatus" class="inspector-time" role="status" aria-live="polite">Feed URL ready.</p>
+    <p class="inspector-desc">The mobile Google Calendar app does not open subscription links. Open calendar.google.com in a browser, choose Other calendars → From URL, and paste this feed URL.</p>
+    <div class="dialog-actions">
+      <button type="button" id="gcalCopyBtn" class="btn-apple btn-primary">Copy URL</button>
+      <a id="gcalOpenAnyway" class="btn-google btn-secondary" href="" target="_blank" rel="noopener">Open Google Calendar</a>
+    </div>
+  </dialog>
 
   <footer class="libleft">
     <div class="libleft-brand">👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
@@ -309,16 +343,22 @@
       getCachedWeatherPreview,
       fetchWeatherPreview,
       formatClockFromIso,
+      isUsCoordinates,
+      isApplePlatform,
+      isMobileDevice,
+      copyTextToClipboard,
       parseLocalDateKey,
       formatLocalDateKey,
       getCurrentTimeInTimezone,
       buildOutlookSubscribeUrl,
+      buildOutlook365SubscribeUrl,
       wireCopyButtons,
       loadSavedState,
       saveState
     } from "./sunblock-core.js";
 
     const STORAGE_KEY = "sunblock_prefs_v2";
+    const narrowQuery = window.matchMedia("(max-width: 640px)");
 
     const state = {
       name: "",
@@ -347,13 +387,16 @@
     const locationInput = document.getElementById("locationInput");
     const cancelSearchBtn = document.getElementById("cancelSearchBtn");
     const searchResults = document.getElementById("searchResults");
+    const searchStatus = document.getElementById("searchStatus");
     const sunToggle = document.getElementById("sunToggle");
     const showUrlAction = document.getElementById("showUrlAction");
     const urlBoxContainer = document.getElementById("urlBoxContainer");
     const webCalInput = document.getElementById("webCal");
+    const subscribeButtons = document.getElementById("subscribeButtons");
     const appleCalBtn = document.getElementById("appleCalBtn");
     const googleCalBtn = document.getElementById("googleCalBtn");
     const outlookCalLink = document.getElementById("outlookCalLink");
+    const outlook365Link = document.getElementById("outlook365Link");
     const downloadIcsLink = document.getElementById("downloadIcsLink");
     const shareCityBtn = document.getElementById("shareCityBtn");
     const optPrecip = document.getElementById("optPrecip");
@@ -366,11 +409,26 @@
     const prevDaysBtn = document.getElementById("prevDaysBtn");
     const todayBtn = document.getElementById("todayBtn");
     const nextDaysBtn = document.getElementById("nextDaysBtn");
+    const calRangeStatus = document.getElementById("calRangeStatus");
     const unitRadios = document.querySelectorAll('input[name="units"]');
     const inspector = document.getElementById("eventInspector");
     const inspectorClose = document.getElementById("inspectorClose");
+    const gcalDialog = document.getElementById("gcalDialog");
+    const gcalDialogClose = document.getElementById("gcalDialogClose");
+    const gcalDialogCopyStatus = document.getElementById("gcalDialogCopyStatus");
+    const gcalCopyBtn = document.getElementById("gcalCopyBtn");
+    const gcalOpenAnyway = document.getElementById("gcalOpenAnyway");
 
     wireCopyButtons();
+
+    // Platform-aware primary CTA ordering (Apple primary on macOS/iOS, Google primary on Windows/Android/Linux)
+    if (!isApplePlatform() && subscribeButtons && googleCalBtn && appleCalBtn) {
+      googleCalBtn.classList.remove("btn-secondary");
+      googleCalBtn.classList.add("btn-primary");
+      appleCalBtn.classList.remove("btn-primary");
+      appleCalBtn.classList.add("btn-secondary");
+      subscribeButtons.insertBefore(googleCalBtn, appleCalBtn);
+    }
 
     function setSyncStatus(text, statusState) {
       const wrap = document.getElementById("calSyncStatus");
@@ -406,16 +464,30 @@
       const calPath = `sunblock.app/cal/${query}`;
       const webcalUrl = `webcal://${calPath}`;
       const httpsUrl = `https://${calPath}`;
+      const gcalUrl = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}`;
       const calTitle = `Sunblock (${state.name || "Weather"})`;
 
       webCalInput.value = httpsUrl;
       appleCalBtn.href = webcalUrl;
-      googleCalBtn.href = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}`;
+      googleCalBtn.href = gcalUrl;
+      if (gcalOpenAnyway) gcalOpenAnyway.href = gcalUrl;
       outlookCalLink.href = buildOutlookSubscribeUrl(httpsUrl, calTitle);
+      if (outlook365Link) outlook365Link.href = buildOutlook365SubscribeUrl(httpsUrl, calTitle);
       downloadIcsLink.href = httpsUrl;
-      const tidesLink = document.getElementById("tidesModeLink");
-      if (tidesLink && state.resolved) {
-        tidesLink.href = `/tide.html?lat=${state.lat.toFixed(2)}&lon=${state.lon.toFixed(2)}`;
+
+      if (state.resolved) {
+        for (const el of [appleCalBtn, googleCalBtn, outlookCalLink, outlook365Link, downloadIcsLink]) {
+          el?.removeAttribute("aria-disabled");
+        }
+        const tidesLink = document.getElementById("tidesModeLink");
+        if (tidesLink) {
+          const hintQs = new URLSearchParams({
+            hintLat: state.lat.toFixed(2),
+            hintLon: state.lon.toFixed(2)
+          });
+          if (state.units === "C") hintQs.set("units", "metric");
+          tidesLink.href = `/tide.html?${hintQs.toString()}`;
+        }
       }
 
       if (state.resolved && state.persistPrefs) {
@@ -454,7 +526,6 @@
         includeSun: state.includeSun
       };
 
-      // Instant <5 ms paint from localStorage SWR cache while live forecast refreshes
       const instantModel = getCachedWeatherPreview(reqOpts);
       if (instantModel) {
         currentModel = instantModel;
@@ -464,9 +535,9 @@
       }
 
       try {
-        const { model } = await fetchWeatherPreview(reqOpts, previewAbort.signal);
+        const { model, stale } = await fetchWeatherPreview(reqOpts, previewAbort.signal);
         currentModel = model;
-        setSyncStatus("Live", "synced");
+        setSyncStatus(stale ? "Cached" : "Live", stale ? "stale" : "synced");
         renderAppleCalendar();
       } catch (err) {
         if (err.name === "AbortError") return;
@@ -475,11 +546,11 @@
           currentModel = { dailySummary: [], events: [] };
           setSyncStatus("Offline", "offline");
           renderAppleCalendar();
+        } else {
+          setSyncStatus("Cached", "stale");
         }
       }
     }
-
-    const supportsNativePopover = Object.hasOwn(HTMLElement.prototype, "popover");
 
     function openEventInspector(ev) {
       const titleEl = document.getElementById("inspectorTitle");
@@ -501,43 +572,73 @@
         timeEl.textContent = `${dateStr}${clock ? ` at ${clock}` : ""} · ${durText}`;
       }
       descEl.textContent = ev.description || ev.condition || "Sunblock forecast event";
+      descEl.classList.toggle("is-mono", ev.kind === "allday");
       locEl.textContent = state.name || "Selected location";
 
-      if (supportsNativePopover) {
-        inspector.showPopover();
+      if (typeof inspector.showModal === "function") {
+        if (!inspector.open) inspector.showModal();
       } else {
-        inspector.classList.add("is-open");
+        inspector.setAttribute("open", "");
       }
     }
 
-    function closeEventInspector() {
-      if (!inspector) return;
-      if (supportsNativePopover) {
-        if (inspector.matches(":popover-open")) inspector.hidePopover();
+    function closeDialog(dlg) {
+      if (!dlg) return;
+      if (typeof dlg.close === "function") {
+        if (dlg.open) dlg.close();
       } else {
-        inspector.classList.remove("is-open");
+        dlg.removeAttribute("open");
       }
     }
 
-    if (inspectorClose) {
-      inspectorClose.addEventListener("click", closeEventInspector);
-    }
+    inspectorClose?.addEventListener("click", () => closeDialog(inspector));
+    inspector?.addEventListener("click", (e) => {
+      if (e.target === inspector) closeDialog(inspector);
+    });
 
-    if (!supportsNativePopover && inspector) {
-      document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && inspector.classList.contains("is-open")) {
-          closeEventInspector();
+    gcalDialogClose?.addEventListener("click", () => closeDialog(gcalDialog));
+    gcalDialog?.addEventListener("click", (e) => {
+      if (e.target === gcalDialog) closeDialog(gcalDialog);
+    });
+
+    gcalCopyBtn?.addEventListener("click", async () => {
+      const ok = await copyTextToClipboard(webCalInput.value, webCalInput);
+      if (gcalDialogCopyStatus) {
+        gcalDialogCopyStatus.textContent = ok ? "Copied feed URL." : "Copy failed — use the direct URL field.";
+      }
+    });
+
+    googleCalBtn.addEventListener("click", async (e) => {
+      if (!state.resolved) {
+        e.preventDefault();
+        return;
+      }
+      if (isMobileDevice() && gcalDialog) {
+        e.preventDefault();
+        const ok = await copyTextToClipboard(webCalInput.value, webCalInput);
+        if (gcalDialogCopyStatus) {
+          gcalDialogCopyStatus.textContent = ok ? "Feed URL copied to clipboard." : "Tap Copy URL below to copy your feed.";
         }
-      });
-    }
+        if (typeof gcalDialog.showModal === "function") {
+          if (!gcalDialog.open) gcalDialog.showModal();
+        } else {
+          gcalDialog.setAttribute("open", "");
+        }
+      }
+    });
 
     function intervalsOverlap(aTop, aBottom, bTop, bBottom) {
       return aTop < bBottom && bTop < aBottom;
     }
 
-    function renderAppleCalendar() {
+    function formatDayLabel(d) {
+      return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    }
+
+    function renderAppleCalendar(announceRange = false) {
       const model = currentModel;
       const tzNow = getCurrentTimeInTimezone(model.timezone);
+      const isNarrow = narrowQuery.matches;
       const totalAvailDays = model.dailySummary?.length || 0;
       const maxOffset = Math.max(0, totalAvailDays - 3);
       if (state.dayOffset > maxOffset) state.dayOffset = maxOffset;
@@ -557,6 +658,10 @@
             new Date(baseLocal.getFullYear(), baseLocal.getMonth(), baseLocal.getDate() + state.dayOffset + 1),
             new Date(baseLocal.getFullYear(), baseLocal.getMonth(), baseLocal.getDate() + state.dayOffset + 2)
           ];
+
+      if (announceRange && calRangeStatus) {
+        calRangeStatus.textContent = `Showing ${formatDayLabel(days[0])} to ${formatDayLabel(days[2])}`;
+      }
 
       const monthTitle = document.getElementById("calMonthTitle");
       if (monthTitle) {
@@ -640,7 +745,9 @@
       const cardHeightPct = 9;
 
       for (let dayIdx = 0; dayIdx < 3; dayIdx++) {
-        const isoDatePrefix = formatLocalDateKey(days[dayIdx]);
+        const dayObj = days[dayIdx];
+        const dayLabel = formatDayLabel(dayObj);
+        const isoDatePrefix = formatLocalDateKey(dayObj);
         const container = document.getElementById(`eventsDay${dayIdx}`);
         if (!container) continue;
         container.textContent = "";
@@ -682,8 +789,6 @@
           return { ...ev, topPct, bottomPct: topPct + cardHeightPct };
         });
 
-        // Reverse pass so late-evening stacked events stay inside the grid,
-        // followed by a bounded forward pass so top-clamped items never overlap each other.
         for (let k = positionedWeather.length - 2; k >= 0; k--) {
           const maxAllowedTop = positionedWeather[k + 1].topPct - cardHeightPct - 1.5;
           if (positionedWeather[k].topPct > maxAllowedTop) {
@@ -701,8 +806,12 @@
 
         positionedPersonal.forEach((ev) => {
           const collides = positionedWeather.some((w) => intervalsOverlap(ev.topPct, ev.bottomPct, w.topPct, w.bottomPct));
+          // On narrow mobile screens, omit colliding sample placeholders so weather cards stay full-width and legible
+          if (isNarrow && collides) return;
+
           const el = document.createElement("div");
           el.className = `cal-event cal-event-${ev.type}`;
+          el.setAttribute("aria-hidden", "true");
           el.style.top = `${ev.topPct.toFixed(1)}%`;
           el.style.minHeight = `${ev.heightPct.toFixed(1)}%`;
           el.style.left = "0";
@@ -721,7 +830,7 @@
         });
 
         positionedWeather.forEach((ev) => {
-          const collides = positionedPersonal.some((p) => intervalsOverlap(ev.topPct, ev.bottomPct, p.topPct, p.bottomPct));
+          const collides = !isNarrow && positionedPersonal.some((p) => intervalsOverlap(ev.topPct, ev.bottomPct, p.topPct, p.bottomPct));
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "cal-event cal-event-sunblock";
@@ -738,20 +847,20 @@
 
           const textEl = document.createElement("span");
           textEl.className = "event-sunblock-text";
-          // Explicitly show clock time if clamped outside 8 AM – 8 PM so nighttime "Now" never reads as 8 AM
           const clockFull = formatClockFromIso(ev.isoStart);
           const displaySummary = collides
             ? ev.summary.replace(" AM", "a").replace(" PM", "p")
             : ev.summary;
-          if (ev.outOfWindow) {
+
+          let visibleText = displaySummary;
+          if (ev.outOfWindow && ev.kind !== "now") {
             const clock = clockFull.replace(" AM", "a").replace(" PM", "p");
-            textEl.textContent = `${clock} · ${displaySummary}`;
-          } else {
-            textEl.textContent = displaySummary;
+            visibleText = `${clock} · ${displaySummary}`;
           }
-          const fullLabel = `${clockFull ? `${clockFull} · ` : ""}${ev.summary}`;
-          btn.title = fullLabel;
-          btn.setAttribute("aria-label", fullLabel);
+          textEl.textContent = visibleText;
+          // Accessible name always starts with exact visibleText to satisfy WCAG 2.5.3 Label in Name
+          btn.setAttribute("aria-label", `${visibleText}, ${dayLabel}`);
+          btn.title = `${clockFull ? `${clockFull} · ` : ""}${ev.summary} (${dayLabel})`;
           btn.appendChild(textEl);
           btn.addEventListener("click", () => openEventInspector(ev));
           container.appendChild(btn);
@@ -759,11 +868,13 @@
       }
     }
 
+    narrowQuery.addEventListener?.("change", () => renderAppleCalendar(false));
+
     function applyLocation(loc, { autoUnit = false, persist = true } = {}) {
       state.name = loc.name;
       state.lat = loc.lat;
       state.lon = loc.lon;
-      state.country = (loc.country || "US").toUpperCase();
+      state.country = (loc.country || (isUsCoordinates(loc.lat, loc.lon) ? "US" : "INTL")).toUpperCase();
       state.dayOffset = 0;
       state.resolved = true;
       state.persistPrefs = persist;
@@ -774,36 +885,42 @@
       }
 
       cityLabel.textContent = state.name;
+      cityTrigger.setAttribute("aria-label", `${state.name}, change city`);
       syncLinksAndPersistence();
       refreshPreview();
     }
 
-    // 14-day Calendar Pager + Keyboard Navigation
     function stepOffset(delta) {
       const total = currentModel.dailySummary?.length || 3;
       const maxOffset = Math.max(0, total - 3);
-      state.dayOffset = Math.max(0, Math.min(maxOffset, state.dayOffset + delta));
-      renderAppleCalendar();
+      const next = Math.max(0, Math.min(maxOffset, state.dayOffset + delta));
+      if (next === state.dayOffset) return;
+      state.dayOffset = next;
+      renderAppleCalendar(true);
     }
 
     prevDaysBtn.addEventListener("click", () => stepOffset(-3));
     nextDaysBtn.addEventListener("click", () => stepOffset(3));
     todayBtn.addEventListener("click", () => {
       state.dayOffset = 0;
-      renderAppleCalendar();
+      renderAppleCalendar(true);
     });
 
     document.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "Escape" && !urlBoxContainer.hasAttribute("hidden") && !document.querySelector("dialog[open]")) {
+        toggleUrlDisclosure(false);
+        sunToggle.focus();
+        return;
+      }
+      if (document.querySelector("dialog[open]")) return;
+      if (!locationSearchWrap.hidden) return;
       const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "BUTTON" || tag === "A") return;
       if (e.key === "ArrowLeft") {
         stepOffset(-3);
       } else if (e.key === "ArrowRight") {
         stepOffset(3);
-      } else if (e.key === "t" || e.key === "T") {
-        state.dayOffset = 0;
-        renderAppleCalendar();
       }
     });
 
@@ -813,6 +930,17 @@
     let currentMatches = [];
     let activeIndex = -1;
     let lastCompEndAt = null;
+
+    function setSearchStatus(msg) {
+      if (!searchStatus) return;
+      if (msg) {
+        searchStatus.textContent = msg;
+        searchStatus.hidden = false;
+      } else {
+        searchStatus.textContent = "";
+        searchStatus.hidden = true;
+      }
+    }
 
     function openLocationSearch() {
       locationSearchWrap.hidden = false;
@@ -826,6 +954,7 @@
       locationSearchWrap.hidden = true;
       cityTrigger.setAttribute("aria-expanded", "false");
       searchResults.hidden = true;
+      setSearchStatus("");
       locationInput.setAttribute("aria-expanded", "false");
       locationInput.removeAttribute("aria-activedescendant");
       currentMatches = [];
@@ -840,20 +969,13 @@
 
       if (items.length === 0) {
         locationInput.removeAttribute("aria-activedescendant");
-        if (showEmptyState) {
-          const emptyLi = document.createElement("li");
-          emptyLi.className = "search-empty";
-          emptyLi.textContent = "No matching locations";
-          searchResults.appendChild(emptyLi);
-          searchResults.hidden = false;
-          locationInput.setAttribute("aria-expanded", "true");
-        } else {
-          searchResults.hidden = true;
-          locationInput.setAttribute("aria-expanded", "false");
-        }
+        searchResults.hidden = true;
+        locationInput.setAttribute("aria-expanded", "false");
+        setSearchStatus(showEmptyState ? "No matching locations" : "");
         return;
       }
 
+      setSearchStatus("");
       items.forEach((item, idx) => {
         const li = document.createElement("li");
         li.id = `loc-opt-${idx}`;
@@ -870,6 +992,7 @@
         subSpan.textContent = item.subtitle;
 
         li.append(nameSpan, subSpan);
+        li.addEventListener("pointerenter", () => updateActiveOption(idx, false));
         li.addEventListener("mousedown", (e) => {
           e.preventDefault();
         });
@@ -885,12 +1008,13 @@
       locationInput.setAttribute("aria-activedescendant", "loc-opt-0");
     }
 
-    function updateActiveOption(nextIdx) {
+    function updateActiveOption(nextIdx, scroll = true) {
       if (currentMatches.length === 0) return;
       activeIndex = (nextIdx + currentMatches.length) % currentMatches.length;
       const options = searchResults.querySelectorAll('[role="option"]');
       options.forEach((opt, i) => opt.setAttribute("aria-selected", i === activeIndex ? "true" : "false"));
       locationInput.setAttribute("aria-activedescendant", `loc-opt-${activeIndex}`);
+      if (scroll) options[activeIndex]?.scrollIntoView({ block: "nearest" });
     }
 
     cityTrigger.addEventListener("click", () => {
@@ -929,7 +1053,10 @@
         try {
           await runLocationQuery(query);
         } catch (err) {
-          if (err.name !== "AbortError") console.error("Location search error:", err);
+          if (err.name !== "AbortError") {
+            console.error("Location search error:", err);
+            setSearchStatus("Search unavailable");
+          }
         }
       }, 220);
     });
@@ -944,6 +1071,8 @@
       } else if (event.key === "Escape") {
         event.preventDefault();
         closeLocationSearch(true);
+      } else if (event.key === "Tab") {
+        closeLocationSearch(false);
       } else if (event.key === "Enter") {
         event.preventDefault();
         if (event.isComposing || event.keyCode === 229) return;
@@ -976,24 +1105,38 @@
         setSyncStatus("GPS unavailable", "offline");
         return;
       }
+      locateBtn.setAttribute("aria-busy", "true");
       setSyncStatus("Locating GPS", "loading");
       navigator.geolocation.getCurrentPosition(
         async (pos) => {
+          locateBtn.removeAttribute("aria-busy");
+          const { latitude, longitude } = pos.coords;
           try {
-            const loc = await reverseGeocodeCoords(pos.coords.latitude, pos.coords.longitude);
+            const loc = await reverseGeocodeCoords(latitude, longitude);
             applyLocation(loc);
           } catch {
-            applyLocation({ name: "Your Location", lat: pos.coords.latitude, lon: pos.coords.longitude, country: "US" });
+            applyLocation({
+              name: `${latitude.toFixed(2)}, ${longitude.toFixed(2)}`,
+              lat: latitude,
+              lon: longitude,
+              country: isUsCoordinates(latitude, longitude) ? "US" : "INTL"
+            });
           }
         },
-        () => {
-          setSyncStatus("GPS denied", "offline");
+        (err) => {
+          locateBtn.removeAttribute("aria-busy");
+          const msg = err?.code === 1
+            ? "Location blocked"
+            : err?.code === 3
+              ? "GPS timed out"
+              : "Location unavailable";
+          setSyncStatus(msg, "offline");
         },
-        { enableHighAccuracy: true, timeout: 10000 }
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
       );
     });
 
-    // Toggle direct webcal URL disclosure
+    // Toggle direct URL disclosure
     function toggleUrlDisclosure(forceOpen = false) {
       const shouldOpen = forceOpen || urlBoxContainer.hasAttribute("hidden");
       if (shouldOpen) {
@@ -1009,26 +1152,38 @@
     }
 
     sunToggle.addEventListener("click", () => toggleUrlDisclosure(false));
-    showUrlAction.addEventListener("click", () => toggleUrlDisclosure(true));
+
+    let copyActionTimer = null;
+    showUrlAction.addEventListener("click", async () => {
+      if (!state.resolved || !webCalInput.value) return;
+      const ok = await copyTextToClipboard(webCalInput.value, webCalInput);
+      if (ok) {
+        clearTimeout(copyActionTimer);
+        showUrlAction.textContent = "Copied";
+        copyActionTimer = setTimeout(() => { showUrlAction.textContent = "Copy calendar URL"; }, 1800);
+      } else {
+        toggleUrlDisclosure(true);
+      }
+    });
 
     if (shareCityBtn) {
       shareCityBtn.addEventListener("click", async () => {
+        if (!state.resolved) return;
         const shareUrl = `https://sunblock.app/${buildSubscriptionQuery()}`;
         const shareTitle = `Sunblock Weather Calendar — ${state.name || "Forecast"}`;
         if (navigator.share) {
           try {
             await navigator.share({ title: shareTitle, url: shareUrl });
             return;
-          } catch {
-            // User canceled or unsupported
+          } catch (err) {
+            if (err?.name === "AbortError") return;
           }
         }
-        try {
-          await navigator.clipboard.writeText(shareUrl);
-          const orig = shareCityBtn.textContent;
+        const ok = await copyTextToClipboard(shareUrl);
+        if (ok) {
           shareCityBtn.textContent = "Link copied";
-          setTimeout(() => { shareCityBtn.textContent = orig; }, 1800);
-        } catch {
+          setTimeout(() => { shareCityBtn.textContent = "Share"; }, 1800);
+        } else {
           toggleUrlDisclosure(true);
         }
       });
@@ -1086,7 +1241,6 @@
       renderAppleCalendar();
     });
 
-    // Startup: 1) URL query params -> 2) localStorage -> 3) IP consensus detection
     renderAppleCalendar();
 
     function applyUrlOptionOverrides(urlParams) {
@@ -1117,29 +1271,39 @@
       }
     }
 
+    function validCoord(lat, lon) {
+      return Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+    }
+
     async function init() {
       const urlParams = new URLSearchParams(location.search);
       const qLat = Number.parseFloat(urlParams.get("lat"));
       const qLon = Number.parseFloat(urlParams.get("lon"));
       const qLoc = urlParams.get("loc");
       const qUnits = urlParams.get("units")?.toUpperCase();
+      const saved = loadSavedState(STORAGE_KEY) || loadSavedState("sunblock_prefs_v1");
 
-      if (Number.isFinite(qLat) && Number.isFinite(qLon)) {
+      if (validCoord(qLat, qLon)) {
         if (qUnits === "C" || qUnits === "F") {
           state.units = qUnits;
-          unitRadios.forEach((r) => { r.checked = r.value === state.units; });
+        } else if (saved?.units === "C" || saved?.units === "F") {
+          state.units = saved.units;
         }
+        unitRadios.forEach((r) => { r.checked = r.value === state.units; });
         applyUrlOptionOverrides(urlParams);
-        // Opening a shared city link previews without overwriting the user's saved home city
         applyLocation(
-          { name: qLoc || `${qLat.toFixed(2)}, ${qLon.toFixed(2)}`, lat: qLat, lon: qLon, country: qUnits === "C" ? "INTL" : "US" },
+          {
+            name: qLoc || `${qLat.toFixed(2)}, ${qLon.toFixed(2)}`,
+            lat: qLat,
+            lon: qLon,
+            country: isUsCoordinates(qLat, qLon) ? "US" : "INTL"
+          },
           { persist: false }
         );
         return;
       }
 
-      const saved = loadSavedState(STORAGE_KEY) || loadSavedState("sunblock_prefs_v1");
-      if (saved && Number.isFinite(saved.lat) && Number.isFinite(saved.lon) && saved.name) {
+      if (saved && validCoord(saved.lat, saved.lon) && saved.name) {
         state.units = saved.units === "C" ? "C" : "F";
         state.minUV = ["1", "3", "6", "off"].includes(String(saved.minUV)) ? String(saved.minUV) : "3";
         state.includePrecip = saved.includePrecip !== false;
@@ -1165,9 +1329,9 @@
       applyUrlOptionOverrides(urlParams);
       try {
         const detected = await detectIpLocation();
-        applyLocation(detected, { autoUnit: true });
+        applyLocation(detected, { autoUnit: !qUnits });
       } catch (err) {
-        console.warn("IP geolocation failed, using default:", err);
+        console.warn("Edge geo failed, using default:", err);
         applyLocation({ name: "Beverly, MA", lat: 42.56, lon: -70.88, country: "US" });
       }
     }

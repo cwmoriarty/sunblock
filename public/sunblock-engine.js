@@ -1,17 +1,10 @@
-// Shared zero-dependency ESM weather, NWS alert, AQI, NOAA tide, and RFC 5545 .ics engine.
-// Imported identically by both the Cloudflare Worker (worker.js) and browser preview (sunblock-core.js).
+// Shared zero-dependency ESM weather, NWS alert, AQI, and NOAA tide model engine.
+// Imported by both the Cloudflare Worker (worker.js) and the browser preview (sunblock-core.js).
+// Server-only RFC 5545 .ics serialization and NWS hourly normalization live in ../server-ics.js.
 
-const utf8Encoder = new TextEncoder();
 const tzFormatterCache = new Map();
-const graphemeSegmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
-  ? new Intl.Segmenter("en", { granularity: "grapheme" })
-  : null;
 
-function utf8ByteLength(str) {
-  return utf8Encoder.encode(str).length;
-}
-
-function getTzFormatter(timeZone) {
+export function getTzFormatter(timeZone) {
   let fmt = tzFormatterCache.get(timeZone);
   if (!fmt) {
     fmt = new Intl.DateTimeFormat("en-US", {
@@ -30,6 +23,22 @@ function getTzFormatter(timeZone) {
     tzFormatterCache.set(timeZone, fmt);
   }
   return fmt;
+}
+
+export function isValidTimeZone(value) {
+  const trimmed = String(value ?? "").trim();
+  if (!/^[A-Za-z0-9/_+-]{1,64}$/.test(trimmed)) return false;
+  try {
+    getTzFormatter(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeTimeZone(value, fallback = "UTC") {
+  const trimmed = String(value ?? "").trim();
+  return isValidTimeZone(trimmed) ? trimmed : fallback;
 }
 
 function getTimeZoneParts(timeZone, dateObj) {
@@ -70,7 +79,7 @@ export function calDateStr(isoStr) {
 }
 
 // Convert a local wall-clock ISO timestamp in an IANA timezone to UTC milliseconds.
-// Two-pass offset refinement handles DST spring-forward and fall-back transitions accurately.
+// Two-pass offset refinement handles DST transitions accurately.
 export function localIsoToUtcMs(isoStr, timeZone) {
   if (typeof isoStr !== "string") return NaN;
   const m = isoStr.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
@@ -105,13 +114,48 @@ export function localIsoToUtc(isoStr, timeZone, addMs = 0) {
   return Number.isFinite(ms) ? calDateUTC(new Date(ms + addMs)) : "";
 }
 
+export function parseGmtTimestampMs(gmtStr) {
+  if (typeof gmtStr !== "string") return NaN;
+  const m = gmtStr.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return NaN;
+  return Date.UTC(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+    Number(m[6] || "0")
+  );
+}
+
 export function cleanZero(num) {
   return Object.is(num, -0) || num === 0 ? 0 : num;
 }
 
+// Accurate NWS service area bounding boxes (CONUS + AK + HI + PR/VI + GU/MP + AS),
+// avoiding Canada, Mexico, Caribbean, and open ocean false hits.
 export function isUsCoordinates(lat, lon) {
-  return Number.isFinite(lat) && Number.isFinite(lon) &&
-    lat >= 17 && lat <= 72 && lon >= -180 && lon <= -64;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+  // Contiguous US (trimmed along Canadian and Mexican borders)
+  if (lat >= 24.4 && lat <= 49.4 && lon >= -125.0 && lon <= -66.8) {
+    if (lat > 47.5 && lon > -83.0) return false;                    // Northern QC/NB/NS
+    if (lat > 45.0 && lon > -83.0 && lon < -71.1) return false;     // Montreal / Ottawa / southern QC
+    if (lat > 43.3 && lon > -82.3 && lon < -79.0) return false;     // Toronto / southern Ontario
+    if (lat < 31.3 && lon < -108.2) return false;                   // Baja / Sonora, Mexico
+    if (lat < 25.8 && (lon < -82.0 || lon > -79.8)) return false;   // Gulf / Bahamas / northern Mexico
+    return true;
+  }
+  // Alaska (mainland + Aleutians crossing antimeridian)
+  if (lat >= 51.0 && lat <= 71.6 && ((lon >= -180.0 && lon <= -129.8) || (lon >= 172.0 && lon <= 180.0))) return true;
+  // Hawaii
+  if (lat >= 18.8 && lat <= 22.4 && lon >= -160.6 && lon <= -154.6) return true;
+  // Puerto Rico & US Virgin Islands
+  if (lat >= 17.6 && lat <= 18.6 && lon >= -67.5 && lon <= -64.5) return true;
+  // Guam & Northern Mariana Islands
+  if (lat >= 13.1 && lat <= 20.6 && lon >= 144.5 && lon <= 146.2) return true;
+  // American Samoa
+  if (lat >= -14.6 && lat <= -14.0 && lon >= -171.2 && lon <= -169.3) return true;
+  return false;
 }
 
 export function addDaysToDateKey(dateKey, offsetDays) {
@@ -148,14 +192,10 @@ export function formatNowInTimezone(timeZone, nowDate = new Date()) {
   return nowDate.toISOString().slice(0, 16);
 }
 
-export function sanitizeTimeZone(value, fallback = "UTC") {
-  const trimmed = String(value ?? "").trim();
-  return /^[A-Za-z0-9/_+-]{1,64}$/.test(trimmed) ? trimmed : fallback;
-}
-
 export function noaaStationToTimeZone(state, timezonecorr) {
   const st = String(state ?? "").trim().toUpperCase();
-  const offset = Number(timezonecorr);
+  const hasOffset = timezonecorr !== null && timezonecorr !== undefined && String(timezonecorr).trim() !== "";
+  const offset = hasOffset ? Number(timezonecorr) : NaN;
   if (st === "AK" && offset === -10) return "America/Adak";
   if (st === "HI") return "Pacific/Honolulu";
   if (st === "AK") return "America/Anchorage";
@@ -163,64 +203,33 @@ export function noaaStationToTimeZone(state, timezonecorr) {
   if (st === "PR" || st === "VI") return "America/Puerto_Rico";
   if (st === "GU" || st === "MP") return "Pacific/Guam";
   if (st === "AS") return "Pacific/Pago_Pago";
-  if (offset === -11) return "Pacific/Pago_Pago";
-  if (offset === -10) return "Pacific/Honolulu";
-  if (offset === -9) return "America/Anchorage";
-  if (offset === -8) return "America/Los_Angeles";
-  if (offset === -7) return "America/Denver";
-  if (offset === -6) return "America/Chicago";
-  if (offset === -5) return "America/New_York";
-  if (offset === -4) return "Atlantic/Bermuda";
-  if (offset === 10) return "Pacific/Guam";
-  if (offset === 12) return "Pacific/Wake";
+  if (Number.isFinite(offset)) {
+    if (offset === -11) return "Pacific/Pago_Pago";
+    if (offset === -10) return "Pacific/Honolulu";
+    if (offset === -9) return "America/Anchorage";
+    if (offset === -8) return "America/Los_Angeles";
+    if (offset === -7) return "America/Denver";
+    if (offset === -6) return "America/Chicago";
+    if (offset === -5) return "America/New_York";
+    if (offset === -4) return "Atlantic/Bermuda";
+    if (offset === 9) return "Pacific/Palau";
+    if (offset === 10) return "Pacific/Guam";
+    if (offset === 11) return "Pacific/Pohnpei";
+    if (offset === 12) return "Pacific/Wake";
+  }
   if (st === "CA" || st === "OR" || st === "WA") return "America/Los_Angeles";
   if (st === "TX" || st === "LA" || st === "MS" || st === "AL") return "America/Chicago";
   return "America/New_York";
 }
 
+// Strip ASCII/Unicode control chars (including NUL, CR, LF, U+2028/U+2029) and clamp length.
 export function sanitizeSingleLine(value, maxLen = 120) {
-  return String(value ?? "").replace(/[\r\n\t]+/g, " ").trim().slice(0, maxLen);
-}
-
-export function escapeIcsText(value) {
   return String(value ?? "")
-    .replace(/\\/g, "\\\\")
-    .replace(/\r\n|\r|\n/g, "\\n")
-    .replace(/;/g, "\\;")
-    .replace(/,/g, "\\,");
-}
-
-// Fold a single iCalendar content line to <= 75 UTF-8 octets per RFC 5545 §3.1
-// without splitting grapheme clusters (such as emoji + variation selector sequences).
-export function foldIcsLine(line) {
-  const str = String(line ?? "");
-  if (utf8ByteLength(str) <= 75) return str;
-
-  const chunks = [];
-  let current = "";
-  let currentBytes = 0;
-
-  const segments = graphemeSegmenter
-    ? Array.from(graphemeSegmenter.segment(str), (s) => s.segment)
-    : Array.from(str);
-
-  for (const segment of segments) {
-    const segBytes = utf8ByteLength(segment);
-    if (currentBytes + segBytes > 75 && current.length > 0) {
-      chunks.push(current);
-      current = " " + segment;
-      currentBytes = 1 + segBytes;
-    } else {
-      current += segment;
-      currentBytes += segBytes;
-    }
-  }
-  if (current.length > 0) chunks.push(current);
-  return chunks.join("\r\n");
-}
-
-export function serializeIcs(lines) {
-  return lines.map(foldIcsLine).join("\r\n") + "\r\n";
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1F\x7F\u2028\u2029]+/g, " ")
+    .replace(/\u200D{2,}/g, "")
+    .trim()
+    .slice(0, maxLen);
 }
 
 export const WMO_INFO = {
@@ -360,7 +369,7 @@ function formatCompactHour(isoStr) {
 
 const NWS_SEVERITY_RANK = { Extreme: 3, Severe: 2, Moderate: 1 };
 
-export function normalizeNwsAlerts(alertData, timeZone, latKey = "0.00", lonKey = "0.00") {
+export function normalizeNwsAlerts(alertData, timeZone, latKey = "0.00", lonKey = "0.00", nowMs = Date.now()) {
   const features = Array.isArray(alertData?.features) ? alertData.features : [];
   const seen = new Set();
   const candidates = [];
@@ -369,10 +378,11 @@ export function normalizeNwsAlerts(alertData, timeZone, latKey = "0.00", lonKey 
     const p = f?.properties;
     if (!p || !p.event) continue;
     if (p.status && p.status !== "Actual") continue;
+    if (p.messageType === "Cancel") continue;
     const rank = NWS_SEVERITY_RANK[p.severity] || 0;
     if (rank <= 0) continue;
     const eventName = sanitizeSingleLine(p.event, 80);
-    if (!eventName || seen.has(eventName)) continue;
+    if (!eventName) continue;
 
     const startDate = new Date(p.onset || p.effective || "");
     const endDate = new Date(p.ends || p.expires || "");
@@ -380,8 +390,14 @@ export function normalizeNwsAlerts(alertData, timeZone, latKey = "0.00", lonKey 
     const endMs = Number.isFinite(endDate.getTime()) && endDate.getTime() > startDate.getTime()
       ? endDate.getTime()
       : startDate.getTime() + 3600000;
+    if (endMs <= nowMs) continue;
 
-    seen.add(eventName);
+    const utcStart = calDateUTC(startDate);
+    const utcEnd = calDateUTC(new Date(endMs));
+    const dedupKey = `${eventName.toLowerCase()}|${utcStart.slice(0, 11)}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
     const startLocalIso = formatNowInTimezone(timeZone, startDate);
     const headline = sanitizeSingleLine(p.headline || "", 220);
     const instruction = sanitizeSingleLine(p.instruction || "", 260);
@@ -394,13 +410,11 @@ export function normalizeNwsAlerts(alertData, timeZone, latKey = "0.00", lonKey 
     ].filter(Boolean);
 
     const slug = eventName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
-    const utcStart = calDateUTC(startDate);
-    const utcEnd = calDateUTC(new Date(endMs));
     candidates.push({
       rank,
       event: {
         kind: "alert",
-        uid: `sunblock-nws-${latKey}-${lonKey}-${slug}-${utcStart.slice(0, 8)}@sunblock.app`,
+        uid: `sunblock-nws-${latKey}-${lonKey}-${slug}-${utcStart.slice(0, 11)}@sunblock.app`,
         start: calDateStr(startLocalIso),
         utcStart,
         utcEnd,
@@ -420,166 +434,7 @@ export function normalizeNwsAlerts(alertData, timeZone, latKey = "0.00", lonKey 
     .map((c) => c.event);
 }
 
-const COMPASS_DEGREES = {
-  N: 0, NNE: 22.5, NE: 45, ENE: 67.5, E: 90, ESE: 112.5, SE: 135, SSE: 157.5,
-  S: 180, SSW: 202.5, SW: 225, WSW: 247.5, W: 270, WNW: 292.5, NW: 315, NNW: 337.5
-};
-
-function nwsShortForecastToWmo(text) {
-  const s = String(text || "").toLowerCase();
-  if (/thunder|t-storm|tstm/.test(s)) return 95;
-  if (/freezing rain|sleet|ice pellets/.test(s)) return 66;
-  if (/freezing drizzle/.test(s)) return 56;
-  if (/heavy snow|blizzard/.test(s)) return 75;
-  if (/snow shower/.test(s)) return 85;
-  if (/light snow|flurr/.test(s)) return 71;
-  if (/snow/.test(s)) return 73;
-  if (/heavy rain/.test(s)) return 65;
-  if (/shower/.test(s)) return 80;
-  if (/drizzle/.test(s)) return 51;
-  if (/light rain/.test(s)) return 61;
-  if (/rain/.test(s)) return 63;
-  if (/fog|mist|haze|smoke/.test(s)) return 45;
-  if (/overcast|cloudy/.test(s) && !/partly/.test(s)) return 3;
-  if (/partly/.test(s)) return 2;
-  if (/mostly (sunny|clear)/.test(s)) return 1;
-  if (/sunny|clear|fair/.test(s)) return 0;
-  return 2;
-}
-
-function parseNwsWindKmh(windSpeedStr) {
-  const nums = String(windSpeedStr || "").match(/\d+(?:\.\d+)?/g);
-  if (!nums || nums.length === 0) return 0;
-  const maxVal = Math.max(...nums.map(Number));
-  if (!Number.isFinite(maxVal)) return 0;
-  return /km\/?h/i.test(String(windSpeedStr)) ? maxVal : maxVal * 1.60934;
-}
-
-function estimateApparentTempC(tempC, windKmh, rhPct) {
-  if (!Number.isFinite(tempC)) return tempC;
-  if (tempC <= 10 && windKmh >= 4.8) {
-    return 13.12 + 0.6215 * tempC - 11.37 * (windKmh ** 0.16) + 0.3965 * tempC * (windKmh ** 0.16);
-  }
-  if (tempC >= 27 && Number.isFinite(rhPct) && rhPct >= 40) {
-    const tf = (tempC * 9) / 5 + 32;
-    const hiF = -42.379 + 2.04901523 * tf + 10.14333127 * rhPct - 0.22475541 * tf * rhPct -
-      0.00683783 * tf * tf - 0.05481717 * rhPct * rhPct + 0.00122874 * tf * tf * rhPct +
-      0.00085282 * tf * rhPct * rhPct - 0.00000199 * tf * tf * rhPct * rhPct;
-    return ((hiF - 32) * 5) / 9;
-  }
-  return tempC;
-}
-
-// Convert NOAA/NWS hourly forecast periods (public domain US data) into Open-Meteo metric format
-// so buildWeatherModel renders identical briefings when Open-Meteo is unavailable or US_WEATHER_PROVIDER="nws".
-export function normalizeNwsHourlyForecast(periods, timeZone = "America/New_York") {
-  const list = Array.isArray(periods) ? periods.filter((p) => p && typeof p.startTime === "string") : [];
-  const tz = sanitizeTimeZone(timeZone, "America/New_York");
-
-  const times = [];
-  const temps = [];
-  const appTemps = [];
-  const pProbs = [];
-  const pAmts = [];
-  const isDays = [];
-  const uvs = [];
-  const codes = [];
-  const winds = [];
-  const gusts = [];
-  const dirs = [];
-
-  const dailyMap = new Map();
-
-  for (let i = 0; i < list.length; i++) {
-    const p = list[i];
-    const localIso = p.startTime.slice(0, 16);
-    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(localIso)) continue;
-    const rawTemp = Number(p.temperature);
-    const tempC = Number.isFinite(rawTemp)
-      ? (String(p.temperatureUnit || "F").toUpperCase() === "C" ? rawTemp : ((rawTemp - 32) * 5) / 9)
-      : NaN;
-    const windKmh = parseNwsWindKmh(p.windSpeed);
-    const rh = Number(p.relativeHumidity?.value);
-    const appC = estimateApparentTempC(tempC, windKmh, rh);
-    const prob = Math.max(0, Math.min(100, Number(p.probabilityOfPrecipitation?.value ?? 0) || 0));
-    const code = nwsShortForecastToWmo(p.shortForecast);
-    const isPrecipCode = code >= 51;
-    const estMm = isPrecipCode && prob >= 45 ? 0.5 : 0;
-    const dayFlag = p.isDaytime ? 1 : 0;
-    const dirDeg = COMPASS_DEGREES[String(p.windDirection || "").trim().toUpperCase()] ?? NaN;
-
-    times.push(localIso);
-    temps.push(tempC);
-    appTemps.push(appC);
-    pProbs.push(prob);
-    pAmts.push(estMm);
-    isDays.push(dayFlag);
-    uvs.push(0);
-    codes.push(code);
-    winds.push(windKmh);
-    gusts.push(windKmh);
-    dirs.push(dirDeg);
-
-    const dKey = localIso.slice(0, 10);
-    let dEntry = dailyMap.get(dKey);
-    if (!dEntry) {
-      dEntry = { sunrise: "", sunset: "", precipProbMax: 0, precipSum: 0 };
-      dailyMap.set(dKey, dEntry);
-    }
-    if (prob > dEntry.precipProbMax) dEntry.precipProbMax = prob;
-    dEntry.precipSum += estMm;
-    if (i > 0) {
-      const prev = list[i - 1];
-      if (!prev.isDaytime && p.isDaytime && !dEntry.sunrise) dEntry.sunrise = localIso;
-      if (prev.isDaytime && !p.isDaytime && !dEntry.sunset) dEntry.sunset = localIso;
-    }
-  }
-
-  const dailyTime = Array.from(dailyMap.keys());
-  const current = times.length > 0
-    ? {
-        time: times[0],
-        temperature_2m: temps[0],
-        apparent_temperature: appTemps[0],
-        is_day: isDays[0],
-        weather_code: codes[0],
-        wind_speed_10m: winds[0],
-        wind_gusts_10m: gusts[0]
-      }
-    : undefined;
-
-  return {
-    timezone: tz,
-    source: "noaa-nws",
-    current_units: { temperature_2m: "°C", apparent_temperature: "°C", wind_speed_10m: "km/h", wind_gusts_10m: "km/h" },
-    hourly_units: { temperature_2m: "°C", apparent_temperature: "°C", wind_speed_10m: "km/h", wind_gusts_10m: "km/h", precipitation: "mm" },
-    daily_units: { precipitation_sum: "mm" },
-    current,
-    hourly: {
-      time: times,
-      temperature_2m: temps,
-      apparent_temperature: appTemps,
-      precipitation_probability: pProbs,
-      precipitation: pAmts,
-      is_day: isDays,
-      uv_index: uvs,
-      weather_code: codes,
-      wind_speed_10m: winds,
-      wind_gusts_10m: gusts,
-      wind_direction_10m: dirs
-    },
-    daily: {
-      time: dailyTime,
-      sunrise: dailyTime.map((k) => dailyMap.get(k).sunrise),
-      sunset: dailyTime.map((k) => dailyMap.get(k).sunset),
-      precipitation_sum: dailyTime.map((k) => dailyMap.get(k).precipSum),
-      precipitation_probability_max: dailyTime.map((k) => dailyMap.get(k).precipProbMax)
-    }
-  };
-}
-
-// Convert a cached metric Open-Meteo payload to Imperial (°F, mph, in) in <0.1 ms so
-// metric and imperial requests share a single upstream API call and cache entry.
+// Convert a cached metric Open-Meteo/NWS payload to Imperial (°F, mph, in) in <0.1 ms.
 export function convertMetricForecastToImperial(metricData) {
   const cToF = (v) => (Number.isFinite(v) ? (v * 9) / 5 + 32 : v);
   const kmhToMph = (v) => (Number.isFinite(v) ? v * 0.621371 : v);
@@ -639,6 +494,13 @@ export function convertMetricForecastToImperial(metricData) {
   };
 }
 
+function nextClockAfterHour(isoStr) {
+  const m = typeof isoStr === "string" ? isoStr.match(/T(\d{2}):(\d{2})/) : null;
+  if (!m) return formatLocalClock(isoStr);
+  const nextH = (parseInt(m[1], 10) + 1) % 24;
+  return formatLocalClock(`2000-01-01T${String(nextH).padStart(2, "0")}:${m[2]}`);
+}
+
 export function findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) {
   const scored = [];
   for (const i of indices) {
@@ -678,10 +540,9 @@ export function findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) 
   if (!Number.isFinite(bestAvg)) return "";
   const slice = scored.slice(bestStart, bestStart + bestLen);
   const startClock = formatLocalClock(hourly.time[slice[0].i]);
+  const lastHourIso = hourly.time[slice[slice.length - 1].i];
   const endIdx = slice[slice.length - 1].i + 1;
-  const endClock = hourly.time[endIdx]
-    ? formatLocalClock(hourly.time[endIdx])
-    : formatLocalClock(hourly.time[slice[slice.length - 1].i]);
+  const endClock = hourly.time[endIdx] ? formatLocalClock(hourly.time[endIdx]) : nextClockAfterHour(lastHourIso);
   const minT = cleanZero(Math.round(Math.min(...slice.map((x) => x.temp))));
   const maxT = cleanZero(Math.round(Math.max(...slice.map((x) => x.temp))));
   const tempRange = minT === maxT ? `${maxT}${tempUnit}` : `${minT}–${maxT}${tempUnit}`;
@@ -690,8 +551,24 @@ export function findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) 
   return `${startClock} – ${endClock} (${tempRange}, ${skyWord})`;
 }
 
-// Build structured weather events + daily briefings from an Open-Meteo response.
-// Groups hourly entries by local YYYY-MM-DD so 23h/25h DST transitions never shift days.
+// Compute monotonic UTC milliseconds per hourly index so DST fall-back repeated hours never collide.
+function resolveHourlyUtcMs(times, timeZone, providedUtcMs) {
+  const out = new Array(times.length);
+  let prev = -Infinity;
+  for (let i = 0; i < times.length; i++) {
+    let ms = Array.isArray(providedUtcMs) && Number.isFinite(providedUtcMs[i])
+      ? providedUtcMs[i]
+      : localIsoToUtcMs(times[i], timeZone);
+    if (Number.isFinite(ms) && Number.isFinite(prev) && ms <= prev) {
+      ms = prev + 3600000;
+    }
+    out[i] = ms;
+    if (Number.isFinite(ms)) prev = ms;
+  }
+  return out;
+}
+
+// Build structured weather events + daily briefings from an Open-Meteo or normalized NWS response.
 export function buildWeatherModel(forecastData, options = {}) {
   const {
     latitude = 0,
@@ -707,47 +584,60 @@ export function buildWeatherModel(forecastData, options = {}) {
     includeWind = false,
     includeSun = false,
     verbose = false,
-    maxDays = 14
+    maxDays = 14,
+    staleAgeMs = 0,
+    nowDate = new Date()
   } = options;
 
   const tz = sanitizeTimeZone(forecastData.timezone, "UTC");
+  const isNwsSource = forecastData.source === "noaa-nws";
+  const hasQpf = forecastData.hasQpf !== false && !isNwsSource;
+  const sourceCredit = isNwsSource ? "NOAA/NWS (Public Domain)" : "Open-Meteo (CC BY 4.0)";
   const tempUnit = forecastData.current_units?.temperature_2m || forecastData.hourly_units?.temperature_2m || "°F";
   const rawWindUnit = forecastData.current_units?.wind_speed_10m || forecastData.hourly_units?.wind_speed_10m || "mph";
   const windUnit = rawWindUnit === "mp/h" ? "mph" : rawWindUnit;
   const precipUnit = forecastData.hourly_units?.precipitation || forecastData.daily_units?.precipitation_sum || "in";
   const windThreshold = windUnit === "km/h" ? 32 : 20;
-  const latKey = Number(latitude || 0).toFixed(2);
-  const lonKey = Number(longitude || 0).toFixed(2);
+  const latNum = Number(latitude || 0);
+  const lonNum = Number(longitude || 0);
+  const latKey = latNum.toFixed(2);
+  const lonKey = lonNum.toFixed(2);
 
   const hourly = forecastData.hourly || { time: [] };
   const daily = forecastData.daily || {};
+  const times = hourly.time || [];
+  const hourlyUtcMs = resolveHourlyUtcMs(times, tz, hourly.utc_ms);
   const events = [];
   const dailySummary = [];
 
   if (verbose) {
-    const maxHours = Math.min(48, hourly.time.length - 1);
+    const maxHours = Math.min(48, times.length);
     const seenUids = new Set();
     for (let i = 0; i < maxHours; i++) {
-      const start = calDateStr(hourly.time[i]);
-      const end = calDateStr(hourly.time[i + 1]);
-      const utcStart = localIsoToUtc(hourly.time[i], tz);
-      const utcEnd = localIsoToUtc(hourly.time[i + 1], tz);
-      const temp = cleanZero(Math.round(hourly.temperature_2m[i]));
+      const rawT = hourly.temperature_2m?.[i];
+      if (!Number.isFinite(rawT)) continue;
+      const startMs = hourlyUtcMs[i];
+      if (!Number.isFinite(startMs)) continue;
+      const nextMs = hourlyUtcMs[i + 1];
+      const endMs = Number.isFinite(nextMs) && nextMs > startMs ? nextMs : startMs + 3600000;
+      const start = calDateStr(times[i]);
+      const utcStart = calDateUTC(new Date(startMs));
+      const utcEnd = calDateUTC(new Date(endMs));
+      const temp = cleanZero(Math.round(rawT));
       const code = hourly.weather_code?.[i];
       const isDay = hourly.is_day?.[i];
-      let uid = `sunblock-cal-${latKey}-${lonKey}-${utcStart || start}-hr@sunblock.app`;
+      let uid = `sunblock-cal-${latKey}-${lonKey}-${utcStart}-hr@sunblock.app`;
       if (seenUids.has(uid)) {
-        uid = `sunblock-cal-${latKey}-${lonKey}-${utcStart || start}-${i}-hr@sunblock.app`;
+        uid = `sunblock-cal-${latKey}-${lonKey}-${utcStart}-${i}-hr@sunblock.app`;
       }
       seenUids.add(uid);
       events.push({
         kind: "hourly",
         uid,
         start,
-        end,
         utcStart,
         utcEnd,
-        isoStart: hourly.time[i],
+        isoStart: times[i],
         summary: `${temp}${tempUnit} ${wmoji(code, isDay)}`.trim(),
         description: `${wmoLabel(code, isDay)}`,
         temp,
@@ -756,6 +646,7 @@ export function buildWeatherModel(forecastData, options = {}) {
       });
     }
     return {
+      source: isNwsSource ? "noaa-nws" : "open-meteo",
       location: address,
       latitude: Number(latKey),
       longitude: Number(lonKey),
@@ -768,7 +659,9 @@ export function buildWeatherModel(forecastData, options = {}) {
     };
   }
 
-  if (includeNow && forecastData.current && forecastData.current.time) {
+  // Suppress "Now" if serving >2h stale fallback data or if current temperature is missing/null.
+  if (includeNow && staleAgeMs <= 2 * 3600000 && forecastData.current && forecastData.current.time &&
+      Number.isFinite(forecastData.current.temperature_2m)) {
     const curTemp = cleanZero(Math.round(forecastData.current.temperature_2m));
     const curCode = forecastData.current.weather_code;
     const curIsDay = forecastData.current.is_day !== undefined ? Number(forecastData.current.is_day) : 1;
@@ -783,34 +676,38 @@ export function buildWeatherModel(forecastData, options = {}) {
     if (feelsLike !== null) descParts.push(`Feels like ${feelsLike}${tempUnit}`);
     if (wind !== null) descParts.push(`Wind ${wind} ${windUnit}`);
 
-    events.push({
-      kind: "now",
-      uid: `sunblock-cal-${latKey}-${lonKey}-now@sunblock.app`,
-      start: calDateStr(forecastData.current.time),
-      utcStart: localIsoToUtc(forecastData.current.time, tz),
-      utcEnd: localIsoToUtc(forecastData.current.time, tz, 15 * 60000),
-      duration: "PT15M",
-      isoStart: forecastData.current.time,
-      summary: `Now ${curTemp}${tempUnit} ${wmoji(curCode, curIsDay)}`.trim(),
-      description: descParts.join(" · "),
-      temp: curTemp,
-      feelsLike,
-      wind,
-      windUnit,
-      unit: tempUnit,
-      weatherCode: curCode,
-      condition: wmoLabel(curCode, curIsDay)
-    });
+    const curUtcMs = Number.isFinite(forecastData.current.utc_ms)
+      ? forecastData.current.utc_ms
+      : localIsoToUtcMs(forecastData.current.time, tz);
+    if (Number.isFinite(curUtcMs) && (nowDate.getTime() - curUtcMs) <= 2 * 3600000) {
+      events.push({
+        kind: "now",
+        uid: `sunblock-cal-${latKey}-${lonKey}-now@sunblock.app`,
+        start: calDateStr(forecastData.current.time),
+        utcStart: calDateUTC(new Date(curUtcMs)),
+        utcEnd: calDateUTC(new Date(curUtcMs + 15 * 60000)),
+        duration: "PT15M",
+        isoStart: forecastData.current.time,
+        summary: `Now ${curTemp}${tempUnit} ${wmoji(curCode, curIsDay)}`.trim(),
+        description: descParts.join(" · "),
+        temp: curTemp,
+        feelsLike,
+        wind,
+        windUnit,
+        unit: tempUnit,
+        weatherCode: curCode,
+        condition: wmoLabel(curCode, curIsDay)
+      });
+    }
   }
 
   if (alertsData) {
-    for (const alertEv of normalizeNwsAlerts(alertsData, tz, latKey, lonKey)) {
+    for (const alertEv of normalizeNwsAlerts(alertsData, tz, latKey, lonKey, nowDate.getTime())) {
       events.push(alertEv);
     }
   }
 
   const buckets = new Map();
-  const times = hourly.time || [];
   for (let i = 0; i < times.length; i++) {
     const t = times[i];
     if (typeof t !== "string" || t.length < 10) continue;
@@ -837,7 +734,10 @@ export function buildWeatherModel(forecastData, options = {}) {
       const val = Number(aVals[k]);
       if (Number.isFinite(val)) {
         const pm = Number(pmVals[k]);
-        aqiByTime.set(aTimes[k], { aqi: val, pm25: Number.isFinite(pm) ? pm : null });
+        const prev = aqiByTime.get(aTimes[k]);
+        if (!prev || val > prev.aqi) {
+          aqiByTime.set(aTimes[k], { aqi: val, pm25: Number.isFinite(pm) ? pm : null });
+        }
       }
     }
   }
@@ -862,10 +762,12 @@ export function buildWeatherModel(forecastData, options = {}) {
         daylightCount++;
       }
     }
-    const isPolarNight = daylightCount === 0;
-    const isMidnightSun = daylightCount > 0 && daylightCount >= indices.length;
-    // Mid-latitude days (>= 6h daylight) track daytime high/low; polar night and
-    // subarctic winter days (< 6h daylight, e.g. Reykjavik/Tromso) track waking hours (6 AM-9 PM).
+    // Only flag polar night / midnight sun on near-complete high-latitude days (prevents
+    // partial evening NWS windows for mid-latitude cities like Miami from claiming Polar night).
+    const isFullDay = indices.length >= 20;
+    const isHighLat = Math.abs(latNum) >= 60;
+    const isPolarNight = isFullDay && isHighLat && daylightCount === 0;
+    const isMidnightSun = isFullDay && isHighLat && daylightCount > 0 && daylightCount >= indices.length;
     const useWakingTemps = daylightCount < 6;
 
     let peakUv = 0;
@@ -885,6 +787,9 @@ export function buildWeatherModel(forecastData, options = {}) {
     let peakAqiIdx = -1;
     let dayMaxAqi = -1;
 
+    let derivedPrecipSum = 0;
+    let derivedPrecipProbMax = 0;
+
     for (const i of indices) {
       const tStr = times[i];
       const temp = hourly.temperature_2m?.[i];
@@ -892,6 +797,11 @@ export function buildWeatherModel(forecastData, options = {}) {
       const hourMatch = typeof tStr === "string" ? tStr.match(/T(\d{2}):/) : null;
       const localHour = hourMatch ? parseInt(hourMatch[1], 10) : -1;
       const isWakingOrDay = isDay || (localHour >= 6 && localHour <= 21);
+
+      const pProbAll = Number(hourly.precipitation_probability?.[i] ?? 0);
+      const pAmtAll = Number(hourly.precipitation?.[i] ?? hourly.rain?.[i] ?? 0);
+      if (Number.isFinite(pProbAll) && pProbAll > derivedPrecipProbMax) derivedPrecipProbMax = pProbAll;
+      if (hasQpf && Number.isFinite(pAmtAll) && pAmtAll > 0) derivedPrecipSum += pAmtAll;
 
       const aqiEntry = aqiByTime.get(tStr);
       if (aqiEntry && aqiEntry.aqi > dayMaxAqi) {
@@ -915,9 +825,11 @@ export function buildWeatherModel(forecastData, options = {}) {
       if (isWakingOrDay) {
         const pProb = Number(hourly.precipitation_probability?.[i] ?? 0);
         const pAmt = Number(hourly.precipitation?.[i] ?? hourly.rain?.[i] ?? 0);
-        if (pProb >= 45 && pAmt > 0 && (pProb > peakPrecipProb || (pProb === peakPrecipProb && pAmt > peakPrecipAmt))) {
+        const wCode = Number(hourly.weather_code?.[i] ?? 0);
+        const precipQualifies = hasQpf ? (pProb >= 45 && pAmt > 0) : (pProb >= 45 && wCode >= 51);
+        if (precipQualifies && (pProb > peakPrecipProb || (pProb === peakPrecipProb && pAmt > peakPrecipAmt))) {
           peakPrecipProb = pProb;
-          peakPrecipAmt = pAmt;
+          peakPrecipAmt = hasQpf ? pAmt : 0;
           peakPrecipIdx = i;
         }
 
@@ -967,8 +879,12 @@ export function buildWeatherModel(forecastData, options = {}) {
     const sunriseStr = hasSunTimes ? rawSunriseStr : "";
     const sunsetStr = hasSunTimes ? rawSunsetStr : "";
     const daylightDur = hasSunTimes ? formatDaylightDuration(sunriseIso, sunsetIso) : "";
-    const dayPrecipSum = Number(daily.precipitation_sum?.[dIdx] ?? 0);
-    const dayPrecipProbMax = Number(daily.precipitation_probability_max?.[dIdx] ?? 0);
+    const rawDailySum = daily.precipitation_sum?.[dIdx];
+    const rawDailyProb = daily.precipitation_probability_max?.[dIdx];
+    const dayPrecipSum = hasQpf
+      ? (Number.isFinite(Number(rawDailySum)) ? Number(rawDailySum) : derivedPrecipSum)
+      : 0;
+    const dayPrecipProbMax = Number.isFinite(Number(rawDailyProb)) ? Number(rawDailyProb) : derivedPrecipProbMax;
     const roundedPeakUv = Math.round(peakUv);
     const bestWindow = daylightCount > 0 ? findBestOutdoorWindow(indices, hourly, windThreshold, tempUnit) : "";
 
@@ -1069,7 +985,7 @@ export function buildWeatherModel(forecastData, options = {}) {
           summary: bannerParts.join(" · ").replace(/\s+/g, " ").trim(),
           description: [
             ...coreBriefLines,
-            "\nSunblock · https://sunblock.app\nWeather: Open-Meteo (CC BY 4.0) · Not for life-safety use"
+            `\nSunblock · https://sunblock.app\nWeather: ${sourceCredit} · Not for life-safety use`
           ].join("\n"),
           high: roundedMax,
           low: roundedMin,
@@ -1102,61 +1018,65 @@ export function buildWeatherModel(forecastData, options = {}) {
       const highPrefix = isPolarNight ? "Daily high" : "Daytime high";
       const lowPrefix = isPolarNight ? "Daily low" : "Daytime low";
 
-      const warmStart = calDateStr(times[warmestIdx]);
-      const uvText = roundedPeakUv >= minUV ? ` · UV ${roundedPeakUv}` : "";
-      const peakUvClock = peakUvIdx >= 0 ? formatLocalClock(times[peakUvIdx]) : "";
-      const warmCode = hourly.weather_code?.[warmestIdx];
-      const warmIsDay = hourly.is_day?.[warmestIdx];
-      const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx])
-        ? cleanZero(Math.round(hourly.apparent_temperature[warmestIdx]))
-        : null;
-      const warmWind = Number.isFinite(hourly.wind_speed_10m?.[warmestIdx])
-        ? Math.round(hourly.wind_speed_10m[warmestIdx])
-        : null;
-      const warmWindDir = compassDirection(hourly.wind_direction_10m?.[warmestIdx]);
-      const warmGust = Number.isFinite(hourly.wind_gusts_10m?.[warmestIdx])
-        ? Math.round(hourly.wind_gusts_10m[warmestIdx])
-        : null;
+      const warmMs = hourlyUtcMs[warmestIdx];
+      if (Number.isFinite(warmMs)) {
+        const warmStart = calDateStr(times[warmestIdx]);
+        const uvText = roundedPeakUv >= minUV ? ` · UV ${roundedPeakUv}` : "";
+        const peakUvClock = peakUvIdx >= 0 ? formatLocalClock(times[peakUvIdx]) : "";
+        const warmCode = hourly.weather_code?.[warmestIdx];
+        const warmIsDay = hourly.is_day?.[warmestIdx];
+        const warmFeels = Number.isFinite(hourly.apparent_temperature?.[warmestIdx])
+          ? cleanZero(Math.round(hourly.apparent_temperature[warmestIdx]))
+          : null;
+        const warmWind = Number.isFinite(hourly.wind_speed_10m?.[warmestIdx])
+          ? Math.round(hourly.wind_speed_10m[warmestIdx])
+          : null;
+        const warmWindDir = compassDirection(hourly.wind_direction_10m?.[warmestIdx]);
+        const warmGust = Number.isFinite(hourly.wind_gusts_10m?.[warmestIdx])
+          ? Math.round(hourly.wind_gusts_10m[warmestIdx])
+          : null;
 
-      const warmDesc = [`${highPrefix} · ${wmoLabel(warmCode, warmIsDay)}`];
-      if (warmFeels !== null) warmDesc.push(`Feels like ${warmFeels}${tempUnit}`);
-      if (roundedPeakUv > 0) {
-        const uvStr = peakUvIdx !== warmestIdx && peakUvClock
-          ? `Peak UV ${roundedPeakUv} at ${peakUvClock}`
-          : `UV index ${roundedPeakUv}`;
-        warmDesc.push(roundedPeakUv >= 6 ? `${uvStr} (SPF 30+)` : uvStr);
+        const warmDesc = [`${highPrefix} · ${wmoLabel(warmCode, warmIsDay)}`];
+        if (warmFeels !== null) warmDesc.push(`Feels like ${warmFeels}${tempUnit}`);
+        if (roundedPeakUv > 0) {
+          const uvStr = peakUvIdx !== warmestIdx && peakUvClock
+            ? `Peak UV ${roundedPeakUv} at ${peakUvClock}`
+            : `UV index ${roundedPeakUv}`;
+          warmDesc.push(roundedPeakUv >= 6 ? `${uvStr} (SPF 30+)` : uvStr);
+        }
+        if (warmWind !== null) {
+          const dirStr = warmWindDir ? ` ${warmWindDir}` : "";
+          const gustStr = warmGust !== null && warmGust > warmWind + 6 ? `, gusts ${warmGust}` : "";
+          warmDesc.push(`Wind ${warmWind} ${windUnit}${dirStr}${gustStr}`);
+        }
+        if (hasSunTimes) warmDesc.push(`Sun ${sunriseStr} – ${sunsetStr}`);
+        if (bestWindow) warmDesc.push(`Best window: ${bestWindow}`);
+
+        events.push({
+          kind: "warm",
+          uid: `sunblock-cal-${latKey}-${lonKey}-${dateKey}-warm@sunblock.app`,
+          start: warmStart,
+          utcStart: calDateUTC(new Date(warmMs)),
+          utcEnd: calDateUTC(new Date(warmMs + 60 * 60000)),
+          duration: "PT1H",
+          isoStart: times[warmestIdx],
+          summary: `↑ ${roundedMax}${tempUnit} ${wmoji(warmCode, warmIsDay)}${uvText}`.replace(/\s+/g, " ").trim(),
+          description: `${warmDesc.join(" · ")}\nSunblock · ${sourceCredit}`,
+          temp: roundedMax,
+          feelsLike: warmFeels,
+          uv: roundedPeakUv,
+          wind: warmWind,
+          windUnit,
+          sunrise: sunriseStr,
+          sunset: sunsetStr,
+          unit: tempUnit,
+          weatherCode: warmCode,
+          condition: wmoLabel(warmCode, warmIsDay)
+        });
       }
-      if (warmWind !== null) {
-        const dirStr = warmWindDir ? ` ${warmWindDir}` : "";
-        const gustStr = warmGust !== null && warmGust > warmWind + 6 ? `, gusts ${warmGust}` : "";
-        warmDesc.push(`Wind ${warmWind} ${windUnit}${dirStr}${gustStr}`);
-      }
-      if (hasSunTimes) warmDesc.push(`Sun ${sunriseStr} – ${sunsetStr}`);
-      if (bestWindow) warmDesc.push(`Best window: ${bestWindow}`);
 
-      events.push({
-        kind: "warm",
-        uid: `sunblock-cal-${latKey}-${lonKey}-${dateKey}-warm@sunblock.app`,
-        start: warmStart,
-        utcStart: localIsoToUtc(times[warmestIdx], tz),
-        utcEnd: localIsoToUtc(times[warmestIdx], tz, 60 * 60000),
-        duration: "PT1H",
-        isoStart: times[warmestIdx],
-        summary: `↑ ${roundedMax}${tempUnit} ${wmoji(warmCode, warmIsDay)}${uvText}`.replace(/\s+/g, " ").trim(),
-        description: `${warmDesc.join(" · ")}\nSunblock · Open-Meteo (CC BY 4.0)`,
-        temp: roundedMax,
-        feelsLike: warmFeels,
-        uv: roundedPeakUv,
-        wind: warmWind,
-        windUnit,
-        sunrise: sunriseStr,
-        sunset: sunsetStr,
-        unit: tempUnit,
-        weatherCode: warmCode,
-        condition: wmoLabel(warmCode, warmIsDay)
-      });
-
-      if (coldestIdx !== warmestIdx && roundedMin !== roundedMax) {
+      const coldMs = hourlyUtcMs[coldestIdx];
+      if (coldestIdx !== warmestIdx && roundedMin !== roundedMax && Number.isFinite(coldMs)) {
         const coldStart = calDateStr(times[coldestIdx]);
         const coldCode = hourly.weather_code?.[coldestIdx];
         const coldIsDay = hourly.is_day?.[coldestIdx];
@@ -1177,12 +1097,12 @@ export function buildWeatherModel(forecastData, options = {}) {
           kind: "cold",
           uid: `sunblock-cal-${latKey}-${lonKey}-${dateKey}-cold@sunblock.app`,
           start: coldStart,
-          utcStart: localIsoToUtc(times[coldestIdx], tz),
-          utcEnd: localIsoToUtc(times[coldestIdx], tz, 60 * 60000),
+          utcStart: calDateUTC(new Date(coldMs)),
+          utcEnd: calDateUTC(new Date(coldMs + 60 * 60000)),
           duration: "PT1H",
           isoStart: times[coldestIdx],
           summary: `↓ ${roundedMin}${tempUnit} ${wmoji(coldCode, coldIsDay)}`.replace(/\s+/g, " ").trim(),
-          description: `${coldDesc.join(" · ")}\nSunblock · Open-Meteo (CC BY 4.0)`,
+          description: `${coldDesc.join(" · ")}\nSunblock · ${sourceCredit}`,
           temp: roundedMin,
           feelsLike: coldFeels,
           wind: coldWind,
@@ -1196,19 +1116,20 @@ export function buildWeatherModel(forecastData, options = {}) {
       }
     }
 
-    if (includePrecip && peakPrecipIdx >= 0) {
+    if (includePrecip && peakPrecipIdx >= 0 && Number.isFinite(hourlyUtcMs[peakPrecipIdx])) {
+      const pMs = hourlyUtcMs[peakPrecipIdx];
       const precipStart = calDateStr(times[peakPrecipIdx]);
       const precipCode = hourly.weather_code?.[peakPrecipIdx];
       const precipEmoji = wmoji(precipCode, hourly.is_day?.[peakPrecipIdx]) || "☔";
       const precipLabel = wmoLabel(precipCode, hourly.is_day?.[peakPrecipIdx]);
       const minRate = precipUnit === "mm" ? 0.2 : 0.01;
-      const amtRounded = peakPrecipAmt >= minRate ? `${peakPrecipAmt.toFixed(2)} ${precipUnit}` : "";
+      const amtRounded = hasQpf && peakPrecipAmt >= minRate ? `${peakPrecipAmt.toFixed(2)} ${precipUnit}` : "";
       const isWinter = [56, 57, 66, 67, 71, 73, 75, 77, 85, 86].includes(precipCode);
       const tip = isWinter ? "Watch for slick roads" : (peakPrecipProb >= 60 ? "Bring umbrella" : "");
       const descParts = [
         `${precipLabel} (${Math.round(peakPrecipProb)}% chance)`,
         amtRounded ? `Peak rate ${amtRounded}/hr` : "",
-        dayPrecipSum > 0 ? `Day total ${dayPrecipSum.toFixed(2)} ${precipUnit}` : "",
+        hasQpf && dayPrecipSum > 0 ? `Day total ${dayPrecipSum.toFixed(2)} ${precipUnit}` : "",
         tip
       ].filter(Boolean);
 
@@ -1216,21 +1137,22 @@ export function buildWeatherModel(forecastData, options = {}) {
         kind: "precip",
         uid: `sunblock-cal-${latKey}-${lonKey}-${dateKey}-precip@sunblock.app`,
         start: precipStart,
-        utcStart: localIsoToUtc(times[peakPrecipIdx], tz),
-        utcEnd: localIsoToUtc(times[peakPrecipIdx], tz, 60 * 60000),
+        utcStart: calDateUTC(new Date(pMs)),
+        utcEnd: calDateUTC(new Date(pMs + 60 * 60000)),
         duration: "PT1H",
         isoStart: times[peakPrecipIdx],
         summary: `${precipEmoji} ${Math.round(peakPrecipProb)}% ${precipLabel}`.trim(),
-        description: `${descParts.join(" · ")}\nSunblock · Open-Meteo (CC BY 4.0)`,
+        description: `${descParts.join(" · ")}\nSunblock · ${sourceCredit}`,
         precipProb: Math.round(peakPrecipProb),
-        precipAmt: Number(peakPrecipAmt.toFixed(2)),
+        precipAmt: hasQpf ? Number(peakPrecipAmt.toFixed(2)) : 0,
         precipUnit,
         weatherCode: precipCode,
         condition: precipLabel
       });
     }
 
-    if (includeWind && peakWindIdx >= 0) {
+    if (includeWind && peakWindIdx >= 0 && Number.isFinite(hourlyUtcMs[peakWindIdx])) {
+      const wMs = hourlyUtcMs[peakWindIdx];
       const windStart = calDateStr(times[peakWindIdx]);
       const roundedWind = Math.round(peakWindSpeed);
       const roundedGust = Math.round(peakWindGust);
@@ -1242,19 +1164,20 @@ export function buildWeatherModel(forecastData, options = {}) {
         kind: "wind",
         uid: `sunblock-cal-${latKey}-${lonKey}-${dateKey}-wind@sunblock.app`,
         start: windStart,
-        utcStart: localIsoToUtc(times[peakWindIdx], tz),
-        utcEnd: localIsoToUtc(times[peakWindIdx], tz, 60 * 60000),
+        utcStart: calDateUTC(new Date(wMs)),
+        utcEnd: calDateUTC(new Date(wMs + 60 * 60000)),
         duration: "PT1H",
         isoStart: times[peakWindIdx],
         summary: `💨 ${roundedWind} ${windUnit}${peakWindDir ? ` ${peakWindDir}` : ""} Wind`,
-        description: `${windParts.join(" · ")}\nSunblock · Open-Meteo (CC BY 4.0)`,
+        description: `${windParts.join(" · ")}\nSunblock · ${sourceCredit}`,
         wind: roundedWind,
         windUnit,
         condition: "Windy"
       });
     }
 
-    if (Number.isFinite(minAqi) && peakAqiIdx >= 0 && peakAqi >= minAqi) {
+    if (Number.isFinite(minAqi) && peakAqiIdx >= 0 && peakAqi >= minAqi && Number.isFinite(hourlyUtcMs[peakAqiIdx])) {
+      const aMs = hourlyUtcMs[peakAqiIdx];
       const aqiStart = calDateStr(times[peakAqiIdx]);
       const roundedAqi = Math.round(peakAqi);
       const cat = aqiCategory(roundedAqi);
@@ -1266,8 +1189,8 @@ export function buildWeatherModel(forecastData, options = {}) {
         kind: "aqi",
         uid: `sunblock-cal-${latKey}-${lonKey}-${dateKey}-aqi@sunblock.app`,
         start: aqiStart,
-        utcStart: localIsoToUtc(times[peakAqiIdx], tz),
-        utcEnd: localIsoToUtc(times[peakAqiIdx], tz, 60 * 60000),
+        utcStart: calDateUTC(new Date(aMs)),
+        utcEnd: calDateUTC(new Date(aMs + 60 * 60000)),
         duration: "PT1H",
         isoStart: times[peakAqiIdx],
         summary: `😷 AQI ${roundedAqi} · ${cat.short}`,
@@ -1280,12 +1203,13 @@ export function buildWeatherModel(forecastData, options = {}) {
 
     if (hasSunTimes && includeSun && sunsetIso) {
       const sunStart = calDateStr(sunsetIso);
-      if (sunStart) {
+      const sunUtc = localIsoToUtc(sunsetIso, tz);
+      if (sunStart && sunUtc) {
         events.push({
           kind: "sun",
           uid: `sunblock-cal-${latKey}-${lonKey}-${dateKey}-sunset@sunblock.app`,
           start: sunStart,
-          utcStart: localIsoToUtc(sunsetIso, tz),
+          utcStart: sunUtc,
           utcEnd: localIsoToUtc(sunsetIso, tz, 15 * 60000),
           duration: "PT15M",
           isoStart: sunsetIso,
@@ -1300,6 +1224,7 @@ export function buildWeatherModel(forecastData, options = {}) {
   }
 
   return {
+    source: isNwsSource ? "noaa-nws" : "open-meteo",
     location: address,
     latitude: Number(latKey),
     longitude: Number(lonKey),
@@ -1312,63 +1237,16 @@ export function buildWeatherModel(forecastData, options = {}) {
   };
 }
 
-export function buildWeatherIcs(model, address, nowDate = new Date()) {
-  const dtstamp = calDateUTC(nowDate);
-  const tz = sanitizeTimeZone(model.timezone, "UTC");
-  const escapedLocation = escapeIcsText(address);
-  const calName = escapeIcsText(`Sunblock (${address})`);
-
-  const lines = [
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "PRODID:-//Sunblock//0.6a//EN",
-    "CALSCALE:GREGORIAN",
-    "METHOD:PUBLISH",
-    `NAME:${calName}`,
-    `X-WR-CALNAME:${calName}`,
-    `X-WR-CALDESC:${escapeIcsText("Daily weather briefings by Sunblock (sunblock.app). Weather data by Open-Meteo (CC BY 4.0). Informational only; not for life-safety use.")}`,
-    `X-WR-TIMEZONE:${tz}`,
-    "COLOR:#2d6a4f",
-    "X-APPLE-CALENDAR-COLOR:#2d6a4f",
-    "X-PUBLISHED-TTL:PT1H",
-    "REFRESH-INTERVAL;VALUE=DURATION:PT1H"
-  ];
-
-  for (const ev of model.events) {
-    lines.push("BEGIN:VEVENT");
-    lines.push(`UID:${ev.uid}`);
-    lines.push(`DTSTAMP:${dtstamp}`);
-    if (ev.allDay && ev.dateStart && ev.dateEnd) {
-      lines.push(`DTSTART;VALUE=DATE:${ev.dateStart}`);
-      lines.push(`DTEND;VALUE=DATE:${ev.dateEnd}`);
-    } else {
-      lines.push(ev.utcStart ? `DTSTART:${ev.utcStart}` : `DTSTART;TZID=${tz}:${ev.start}`);
-      if (ev.utcEnd) {
-        lines.push(`DTEND:${ev.utcEnd}`);
-      } else if (ev.end) {
-        lines.push(`DTEND;TZID=${tz}:${ev.end}`);
-      } else if (ev.duration) {
-        lines.push(`DURATION:${ev.duration}`);
-      }
-    }
-    lines.push(`SUMMARY:${escapeIcsText(ev.summary)}`);
-    if (ev.description) {
-      lines.push(`DESCRIPTION:${escapeIcsText(ev.description)}`);
-    }
-    lines.push(`LOCATION:${escapedLocation}`);
-    lines.push("URL:https://sunblock.app");
-    lines.push("CATEGORIES:WEATHER");
-    lines.push("CLASS:PUBLIC");
-    lines.push("TRANSP:TRANSPARENT");
-    lines.push("STATUS:CONFIRMED");
-    lines.push("END:VEVENT");
-  }
-
-  lines.push("END:VCALENDAR");
-  return serializeIcs(lines);
+function formatTideHeight(val, unitLabel) {
+  if (!Number.isFinite(val)) return "";
+  const decimals = unitLabel === "m" ? 2 : 1;
+  const threshold = unitLabel === "m" ? 0.005 : 0.05;
+  const clean = Math.abs(val) < threshold ? 0 : val;
+  return `${clean.toFixed(decimals)} ${unitLabel}`;
 }
 
 // Build structured NOAA tide events + daily range summaries shared by /tide and tide.html.
+// Supports GMT predictions (isGmt: true, DST-proof) as well as legacy lst_ldt predictions.
 export function buildTideModel(predictions, options = {}) {
   const {
     station,
@@ -1377,6 +1255,8 @@ export function buildTideModel(predictions, options = {}) {
     stationName = loc,
     timezone = "America/New_York",
     unitLabel = "ft",
+    sourceUnits = unitLabel === "m" ? "metric" : "english",
+    isGmt = false,
     includeNow = true,
     includeAllDay = true,
     mode = "all",
@@ -1388,7 +1268,11 @@ export function buildTideModel(predictions, options = {}) {
   const label = stationName || loc || id;
   const tz = sanitizeTimeZone(timezone, "America/New_York");
   const tideMode = parseTideMode(mode);
-  const events = [];
+  const scaleFactor = sourceUnits === "metric" && unitLabel === "ft"
+    ? 3.280839895
+    : (sourceUnits === "english" && unitLabel === "m" ? 0.3048 : 1);
+
+  const nowMs = nowDate.getTime();
   const nowLocalIso = formatNowInTimezone(tz, nowDate);
   const todayKey = nowLocalIso.slice(0, 10);
 
@@ -1403,32 +1287,60 @@ export function buildTideModel(predictions, options = {}) {
     }
   }
 
-  if (includeNow && Array.isArray(predictions) && predictions.length > 0) {
-    const nextPred = predictions.find((p) => p?.t && p.t.replace(" ", "T") > nowLocalIso);
+  // Normalize all predictions with exact UTC ms + local wall-clock ISO in station timezone.
+  const normalized = [];
+  for (const p of predictions || []) {
+    if (!p?.t) continue;
+    let utcMs;
+    let localIso;
+    if (isGmt) {
+      utcMs = parseGmtTimestampMs(p.t);
+      if (!Number.isFinite(utcMs)) continue;
+      localIso = formatNowInTimezone(tz, new Date(utcMs));
+    } else {
+      localIso = p.t.replace(" ", "T");
+      utcMs = localIsoToUtcMs(localIso, tz);
+      if (!Number.isFinite(utcMs)) continue;
+    }
+    const rawNum = Number.parseFloat(p.v);
+    const val = Number.isFinite(rawNum) ? rawNum * scaleFactor : NaN;
+    normalized.push({
+      rawT: p.t,
+      type: p.type,
+      isHigh: p.type === "H",
+      isLow: p.type === "L",
+      utcMs,
+      localIso,
+      dateKey: localIso.slice(0, 10),
+      clock: formatLocalClock(localIso),
+      val,
+      heightText: formatTideHeight(val, unitLabel)
+    });
+  }
+
+  const events = [];
+
+  if (includeNow && normalized.length > 0) {
+    const nextPred = normalized.find((p) => p.utcMs > nowMs);
     if (nextPred) {
-      const nextIsHigh = nextPred.type === "H";
-      const stateWord = nextIsHigh ? "Rising" : "Falling";
-      const nextWord = nextIsHigh ? "High" : "Low";
-      const nextClock = formatLocalClock(nextPred.t);
-      const nextVal = Number.parseFloat(nextPred.v);
-      const cleanNext = Number.isFinite(nextVal) ? (Math.abs(nextVal) < 0.05 ? 0 : nextVal) : NaN;
-      const nextHeight = Number.isFinite(cleanNext) ? `${cleanNext.toFixed(1)} ${unitLabel}` : "";
+      const stateWord = nextPred.isHigh ? "Rising" : "Falling";
+      const nextWord = nextPred.isHigh ? "High" : "Low";
       const nowStart = calDateStr(nowLocalIso);
       if (nowStart) {
         events.push({
           kind: "now",
           uid: `sunblock-tide-${id}-now@sunblock.app`,
           start: nowStart,
-          utcStart: localIsoToUtc(nowLocalIso, tz),
-          utcEnd: localIsoToUtc(nowLocalIso, tz, 15 * 60000),
+          utcStart: calDateUTC(nowDate),
+          utcEnd: calDateUTC(new Date(nowMs + 15 * 60000)),
           duration: "PT15M",
           isoStart: nowLocalIso,
           clock: formatLocalClock(nowLocalIso),
-          summary: `${stateWord} → ${nextWord} ${nextClock}`,
-          description: `Tide currently ${stateWord.toLowerCase()} toward ${nextWord.toLowerCase()} tide at ${nextClock}${nextHeight ? ` (${nextHeight}, MLLW)` : ""} · NOAA Station ${id}\nSunblock · Not for navigation`,
+          summary: `${stateWord} → ${nextWord} ${nextPred.clock}`,
+          description: `Tide currently ${stateWord.toLowerCase()} toward ${nextWord.toLowerCase()} tide at ${nextPred.clock}${nextPred.heightText ? ` (${nextPred.heightText}, MLLW)` : ""} · NOAA Station ${id}\nSunblock · Not for navigation`,
           type: stateWord,
-          height: nextHeight,
-          heightText: nextHeight,
+          height: nextPred.heightText,
+          heightText: nextPred.heightText,
           unit: unitLabel,
           stationId: id,
           stationName: label
@@ -1438,15 +1350,12 @@ export function buildTideModel(predictions, options = {}) {
   }
 
   const byDay = new Map();
-  for (const curr of predictions || []) {
-    if (!curr?.t) continue;
-    const isoStart = curr.t.replace(" ", "T");
-    const dk = isoStart.slice(0, 10);
-    if (daySet && !daySet.has(dk)) continue;
-    let arr = byDay.get(dk);
+  for (const curr of normalized) {
+    if (daySet && !daySet.has(curr.dateKey)) continue;
+    let arr = byDay.get(curr.dateKey);
     if (!arr) {
       arr = [];
-      byDay.set(dk, arr);
+      byDay.set(curr.dateKey, arr);
     }
     arr.push(curr);
   }
@@ -1454,22 +1363,24 @@ export function buildTideModel(predictions, options = {}) {
   const dailySummary = [];
   for (const dk of dayKeys) {
     const list = byDay.get(dk) || [];
-    const highs = list.filter((p) => p.type === "H").map((p) => Number.parseFloat(p.v)).filter(Number.isFinite);
-    const lows = list.filter((p) => p.type === "L").map((p) => Number.parseFloat(p.v)).filter(Number.isFinite);
+    const highs = list.filter((p) => p.isHigh && Number.isFinite(p.val)).map((p) => p.val);
+    const lows = list.filter((p) => p.isLow && Number.isFinite(p.val)).map((p) => p.val);
     const maxHigh = highs.length ? Math.max(...highs) : null;
     const minLow = lows.length ? Math.min(...lows) : null;
 
     let briefing = null;
-    if (maxHigh !== null && minLow !== null) {
-      const swing = maxHigh - minLow;
+    if (list.length > 0 && (maxHigh !== null || minLow !== null)) {
       const schedule = list.map((p) => {
-        const arrow = p.type === "H" ? "↑ High" : "↓ Low ";
-        const vNum = Number.parseFloat(p.v);
-        const vStr = Number.isFinite(vNum) ? `${(Math.abs(vNum) < 0.05 ? 0 : vNum).toFixed(1)} ${unitLabel}` : "";
-        return `${formatLocalClock(p.t).padStart(8, " ")}  ${arrow}  ${vStr}`;
+        const arrow = p.isHigh ? "↑ High" : "↓ Low ";
+        return `${p.clock.padStart(8, " ")}  ${arrow}  ${p.heightText}`;
       });
-      const summaryText = `🌊 H ${maxHigh.toFixed(1)} ${unitLabel} · L ${minLow.toFixed(1)} ${unitLabel}`;
-      const descText = `Tidal range ${swing.toFixed(1)} ${unitLabel} (MLLW) · NOAA Station ${id}\n\n${schedule.join("\n")}\n\nSunblock · https://sunblock.app/tide.html\nData: NOAA CO-OPS · Not for navigation`;
+      const highText = maxHigh !== null ? `H ${formatTideHeight(maxHigh, unitLabel)}` : "";
+      const lowText = minLow !== null ? `L ${formatTideHeight(minLow, unitLabel)}` : "";
+      const summaryText = `🌊 ${[highText, lowText].filter(Boolean).join(" · ")}`;
+      const rangeHeader = maxHigh !== null && minLow !== null
+        ? `Tidal range ${formatTideHeight(maxHigh - minLow, unitLabel)} (MLLW) · NOAA Station ${id}`
+        : `NOAA Station ${id} (MLLW)`;
+      const descText = `${rangeHeader}\n\n${schedule.join("\n")}\n\nSunblock · https://sunblock.app/tide.html\nData: NOAA CO-OPS · Not for navigation`;
       briefing = {
         kind: "allday",
         isoStart: `${dk}T00:00`,
@@ -1503,52 +1414,39 @@ export function buildTideModel(predictions, options = {}) {
     });
   }
 
-  for (let i = 0; i < (predictions || []).length; i++) {
-    const curr = predictions[i];
-    if (!curr?.t) continue;
-    const isoStart = curr.t.replace(" ", "T");
-    if (daySet && !daySet.has(isoStart.slice(0, 10))) continue;
+  for (let i = 0; i < normalized.length; i++) {
+    const curr = normalized[i];
+    if (daySet && !daySet.has(curr.dateKey)) continue;
+    if (tideMode === "high" && !curr.isHigh) continue;
+    if (tideMode === "low" && !curr.isLow) continue;
 
-    const isHigh = curr.type === "H";
-    const isLow = curr.type === "L";
-    if (tideMode === "high" && !isHigh) continue;
-    if (tideMode === "low" && !isLow) continue;
-
-    const start = calDateStr(isoStart);
+    const start = calDateStr(curr.localIso);
     if (!start) continue;
 
-    const typeLabel = isHigh ? "High" : isLow ? "Low" : String(curr.type || "Tide");
-    const arrow = isHigh ? "↑" : isLow ? "↓" : "";
-    const heightNum = Number.parseFloat(curr.v);
-    const cleanHeight = Number.isFinite(heightNum) ? (Math.abs(heightNum) < 0.05 ? 0 : heightNum) : NaN;
-    const heightStr = Number.isFinite(cleanHeight) ? cleanHeight.toFixed(1) : String(curr.v || "");
-    const heightText = heightStr ? `${heightStr} ${unitLabel}` : "";
-    const clock = formatLocalClock(isoStart);
-
-    const next = predictions[i + 1];
+    const typeLabel = curr.isHigh ? "High" : curr.isLow ? "Low" : String(curr.type || "Tide");
+    const arrow = curr.isHigh ? "↑" : curr.isLow ? "↓" : "";
+    const next = normalized[i + 1];
     let description = `NOAA Station ${id} · MLLW datum`;
-    if (next?.t) {
-      const nextLabel = next.type === "H" ? "High" : next.type === "L" ? "Low" : next.type;
-      const nextVal = Number.parseFloat(next.v);
-      const nextHeight = Number.isFinite(nextVal) ? `${(Math.abs(nextVal) < 0.05 ? 0 : nextVal).toFixed(1)} ${unitLabel}` : "";
-      const nextClock = formatLocalClock(next.t);
-      description = `Next ${nextLabel} tide at ${nextClock}${nextHeight ? ` (${nextHeight})` : ""} · ${description}`;
+    if (next) {
+      const nextLabel = next.isHigh ? "High" : next.isLow ? "Low" : next.type;
+      description = `Next ${nextLabel} tide at ${next.clock}${next.heightText ? ` (${next.heightText})` : ""} · ${description}`;
     }
 
+    const utcStart = calDateUTC(new Date(curr.utcMs));
     events.push({
-      kind: isHigh ? "high" : "low",
-      uid: `sunblock-tide-${id}-${curr.t.replace(/[^0-9]/g, "")}@sunblock.app`,
+      kind: curr.isHigh ? "high" : "low",
+      uid: `sunblock-tide-${id}-${utcStart}@sunblock.app`,
       start,
-      utcStart: localIsoToUtc(isoStart, tz),
-      utcEnd: localIsoToUtc(isoStart, tz, 30 * 60000),
+      utcStart,
+      utcEnd: calDateUTC(new Date(curr.utcMs + 30 * 60000)),
       duration: "PT30M",
-      isoStart,
-      clock,
-      summary: `${arrow} ${typeLabel} ${heightText}`.replace(/\s+/g, " ").trim(),
+      isoStart: curr.localIso,
+      clock: curr.clock,
+      summary: `${arrow} ${typeLabel} ${curr.heightText}`.replace(/\s+/g, " ").trim(),
       description: `${description}\nSunblock · Not for navigation`,
       type: typeLabel,
-      height: Number.isFinite(cleanHeight) ? cleanHeight : null,
-      heightText,
+      height: Number.isFinite(curr.val) ? curr.val : null,
+      heightText: curr.heightText,
       unit: unitLabel,
       stationId: id,
       stationName: label
@@ -1567,56 +1465,4 @@ export function buildTideModel(predictions, options = {}) {
     dailySummary,
     events
   };
-}
-
-export function buildTideIcs(model, nowDate = new Date()) {
-  const dtstamp = calDateUTC(nowDate);
-  const tz = sanitizeTimeZone(model.timezone, "America/New_York");
-  const calLabel = model.location || model.station;
-  const escapedLoc = escapeIcsText(calLabel);
-  const calName = escapeIcsText(`Sunblock Tides (${calLabel})`);
-
-  const lines = [
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "PRODID:-//Sunblock Tides//0.6a//EN",
-    "CALSCALE:GREGORIAN",
-    "METHOD:PUBLISH",
-    `NAME:${calName}`,
-    `X-WR-CALNAME:${calName}`,
-    `X-WR-CALDESC:${escapeIcsText("NOAA harmonic tide predictions by Sunblock (sunblock.app/tide.html). Informational only; not for marine navigation.")}`,
-    `X-WR-TIMEZONE:${tz}`,
-    "COLOR:#0071a4",
-    "X-APPLE-CALENDAR-COLOR:#0071a4",
-    "X-PUBLISHED-TTL:PT6H",
-    "REFRESH-INTERVAL;VALUE=DURATION:PT6H"
-  ];
-
-  for (const ev of model.events) {
-    lines.push("BEGIN:VEVENT", `UID:${ev.uid}`, `DTSTAMP:${dtstamp}`);
-    if (ev.allDay && ev.dateStart && ev.dateEnd) {
-      lines.push(`DTSTART;VALUE=DATE:${ev.dateStart}`, `DTEND;VALUE=DATE:${ev.dateEnd}`);
-    } else {
-      lines.push(ev.utcStart ? `DTSTART:${ev.utcStart}` : `DTSTART;TZID=${tz}:${ev.start}`);
-      if (ev.utcEnd) {
-        lines.push(`DTEND:${ev.utcEnd}`);
-      } else if (ev.duration) {
-        lines.push(`DURATION:${ev.duration}`);
-      }
-    }
-    lines.push(
-      `SUMMARY:${escapeIcsText(ev.summary)}`,
-      `DESCRIPTION:${escapeIcsText(ev.description)}`,
-      `LOCATION:${escapedLoc}`,
-      "URL:https://sunblock.app/tide.html",
-      "CATEGORIES:TIDES",
-      "CLASS:PUBLIC",
-      "TRANSP:TRANSPARENT",
-      "STATUS:CONFIRMED",
-      "END:VEVENT"
-    );
-  }
-
-  lines.push("END:VCALENDAR");
-  return serializeIcs(lines);
 }

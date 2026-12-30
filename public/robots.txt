@@ -1,4 +1,14 @@
 User-agent: *
 Allow: /
+Allow: /tide.html
+Allow: /legal.html
 Disallow: /cal
-Disallow: /tide
+Disallow: /tide$
+Disallow: /tide?
+Disallow: /tide/
+Disallow: /tides
+Disallow: /api/
+Disallow: /geo
+Disallow: /health
+
+Sitemap: https://sunblock.app/sitemap.xml

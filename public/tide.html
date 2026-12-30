@@ -5,10 +5,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <title>Sunblock 0.6a — Tide Calendar</title>
+  <meta name="theme-color" content="#fbfbf9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141416" media="(prefers-color-scheme: dark)">
+  <title>Sunblock — Tide Calendar</title>
   <meta name="description" content="High and low NOAA tide predictions inside Apple Calendar, Google Calendar, and Outlook without marking you busy.">
+  <link rel="canonical" href="https://sunblock.app/tide.html">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
   <meta property="og:title" content="Sunblock — Tide Calendar">
   <meta property="og:description" content="Subscribe to exact high and low NOAA tide forecasts in Apple Calendar, Google Calendar, and Outlook.">
   <meta property="og:type" content="website">
@@ -19,17 +23,29 @@
   <meta property="og:image:alt" content="Sunblock calendar forecast preview">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://sunblock.app/og-preview.png">
-  <link rel="preconnect" href="https://api.tidesandcurrents.noaa.gov" crossorigin>
   <link rel="stylesheet" href="./sunblock.css">
   <link rel="modulepreload" href="./sunblock-engine.js">
   <link rel="modulepreload" href="./sunblock-core.js">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "Sunblock Tides",
+      "url": "https://sunblock.app/tide.html",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "macOS, iOS, Web, Android, Windows",
+      "description": "Free NOAA high and low tide calendar subscriptions for Apple Calendar, Google Calendar, and Outlook.",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "author": { "@type": "Person", "name": "cwmoriarty", "url": "https://cwmoriarty.com" }
+    }
+  </script>
 </head>
 
 <body>
   <main class="centered">
     <header class="site-header">
-      <h1>
-        Sunblock
+      <div class="brand-row">
+        <h1>Sunblock</h1>
         <button
           type="button"
           id="waveToggle"
@@ -38,7 +54,7 @@
           aria-controls="urlBoxContainer"
           aria-label="Toggle direct tide calendar URL"
         >🌊</button>
-      </h1>
+      </div>
 
       <div class="location-bar">
         <span>Tide calendar for</span>
@@ -48,6 +64,7 @@
           class="city-trigger"
           aria-expanded="false"
           aria-controls="stationSearchWrap"
+          aria-label="Finding nearest harbor, change NOAA station"
         >
           <span id="stationLabel">Finding nearest harbor</span>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -90,9 +107,10 @@
           <button type="button" id="cancelSearchBtn" class="search-cancel-btn">Done</button>
         </div>
         <ul id="stationResults" class="search-results" role="listbox" aria-label="Matching NOAA tide stations" hidden></ul>
+        <div id="stationSearchStatus" class="search-status" role="status" aria-live="polite" hidden></div>
       </search>
 
-      <div id="nearbyStations" class="nearby-stations" hidden></div>
+      <div id="nearbyStations" class="nearby-stations"></div>
     </header>
 
     <div id="urlBoxContainer" class="url-disclosure" hidden>
@@ -117,6 +135,7 @@
 
     <section class="apple-cal">
       <h2 class="visually-hidden">Apple Calendar 14-day tide preview</h2>
+      <div id="calRangeStatus" class="visually-hidden" role="status" aria-live="polite"></div>
       <div class="cal-toolbar">
         <div class="cal-toolbar-left">
           <span class="traffic-lights" aria-hidden="true">
@@ -125,14 +144,14 @@
             <span class="tl tl-green"></span>
           </span>
           <span id="calMonthTitle" class="cal-month-title">Calendar</span>
-          <span id="calSyncStatus" class="cal-sync-status" data-state="loading">
+          <span id="calSyncStatus" class="cal-sync-status" data-state="loading" role="status" aria-live="polite">
             <span class="sync-dot" aria-hidden="true"></span>
             <span id="calSyncText">Loading</span>
           </span>
         </div>
 
         <nav class="mode-segment" aria-label="Calendar mode">
-          <a href="/">Weather</a>
+          <a id="weatherModeLink" href="/">Weather</a>
           <a href="/tide.html" aria-current="page">Tides</a>
         </nav>
 
@@ -159,9 +178,9 @@
 
       <div class="cal-header-row">
         <div class="cal-gutter-col"></div>
-        <div class="cal-day-header day-header-today" id="dayHeader0">
+        <div class="cal-day-header" id="dayHeader0">
           <span class="day-name" id="dayName0">Today</span>
-          <span class="day-number active-day" id="dayNum0">-</span>
+          <span class="day-number" id="dayNum0">-</span>
         </div>
         <div class="cal-day-header" id="dayHeader1">
           <span class="day-name" id="dayName1">Tomorrow</span>
@@ -255,17 +274,19 @@
       </div>
     </section>
 
-    <div class="subscribe-buttons">
-      <a id="appleCalBtn" class="btn-apple" href="">Add to Apple Calendar</a>
-      <a id="googleCalBtn" class="btn-google" href="" target="_blank" rel="noopener">Add to Google Calendar</a>
+    <div id="subscribeButtons" class="subscribe-buttons">
+      <a id="appleCalBtn" class="btn-apple btn-primary" href="" aria-disabled="true">Add to Apple Calendar</a>
+      <a id="googleCalBtn" class="btn-google btn-secondary" href="" target="_blank" rel="noopener" aria-disabled="true">Add to Google Calendar</a>
     </div>
 
     <div class="secondary-links">
-      <a id="outlookCalLink" href="" target="_blank" rel="noopener">Outlook</a>
+      <a id="outlookCalLink" href="" target="_blank" rel="noopener" aria-disabled="true">Outlook</a>
+      <span aria-hidden="true">·</span>
+      <a id="outlook365Link" href="" target="_blank" rel="noopener" aria-disabled="true">Outlook 365</a>
       <span aria-hidden="true">·</span>
       <button type="button" id="showUrlAction" class="text-action">Copy calendar URL</button>
       <span aria-hidden="true">·</span>
-      <a id="downloadIcsLink" href="" download="sunblock-tides.ics">Download .ics</a>
+      <a id="downloadIcsLink" href="" download="sunblock-tides.ics" aria-disabled="true">Download .ics</a>
       <span aria-hidden="true">·</span>
       <button type="button" id="shareStationBtn" class="text-action">Share</button>
       <span aria-hidden="true">·</span>
@@ -273,7 +294,7 @@
     </div>
   </main>
 
-  <div id="eventInspector" class="event-inspector" popover="auto" aria-labelledby="inspectorTitle">
+  <dialog id="eventInspector" class="event-inspector" aria-labelledby="inspectorTitle">
     <div class="inspector-head">
       <h2 id="inspectorTitle" class="inspector-title">Tide event</h2>
       <button type="button" id="inspectorClose" class="inspector-close" aria-label="Close tide details">×</button>
@@ -284,7 +305,20 @@
       <span id="inspectorLoc"></span>
       <span>Availability: Free</span>
     </div>
-  </div>
+  </dialog>
+
+  <dialog id="gcalDialog" class="event-inspector gcal-dialog" aria-labelledby="gcalDialogTitle">
+    <div class="inspector-head">
+      <h2 id="gcalDialogTitle" class="inspector-title">Google Calendar on mobile</h2>
+      <button type="button" id="gcalDialogClose" class="inspector-close" aria-label="Close Google Calendar instructions">×</button>
+    </div>
+    <p id="gcalDialogCopyStatus" class="inspector-time" role="status" aria-live="polite">Feed URL ready.</p>
+    <p class="inspector-desc">The mobile Google Calendar app does not open subscription links. Open calendar.google.com in a browser, choose Other calendars → From URL, and paste this feed URL.</p>
+    <div class="dialog-actions">
+      <button type="button" id="gcalCopyBtn" class="btn-apple btn-primary">Copy URL</button>
+      <a id="gcalOpenAnyway" class="btn-google btn-secondary" href="" target="_blank" rel="noopener">Open Google Calendar</a>
+    </div>
+  </dialog>
 
   <footer class="libleft">
     <div class="libleft-brand">👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
@@ -300,21 +334,29 @@
       getCachedTidePreview,
       fetchTidePreview,
       formatClockFromIso,
+      isUsCoordinates,
+      isApplePlatform,
+      isMobileDevice,
+      copyTextToClipboard,
       parseLocalDateKey,
       formatLocalDateKey,
       getCurrentTimeInTimezone,
       buildOutlookSubscribeUrl,
+      buildOutlook365SubscribeUrl,
       wireCopyButtons,
       loadSavedState,
       saveState
     } from "./sunblock-core.js";
 
     const STORAGE_KEY = "sunblock_tide_prefs_v2";
+    const narrowQuery = window.matchMedia("(max-width: 640px)");
 
     const state = {
       stationId: "8443970",
       stationName: "Boston, MA",
       timezone: "America/New_York",
+      lat: null,
+      lon: null,
       distanceKm: null,
       units: "english",
       mode: "all",
@@ -326,6 +368,7 @@
     };
 
     let allStations = [];
+    let stationsLoaded = false;
     let nearbyStations = [];
     let currentModel = { dailySummary: [], events: [], unitLabel: "ft", timezone: "America/New_York" };
 
@@ -337,26 +380,43 @@
     const stationInput = document.getElementById("stationInput");
     const cancelSearchBtn = document.getElementById("cancelSearchBtn");
     const stationResults = document.getElementById("stationResults");
+    const stationSearchStatus = document.getElementById("stationSearchStatus");
     const nearbyEl = document.getElementById("nearbyStations");
     const waveToggle = document.getElementById("waveToggle");
     const showUrlAction = document.getElementById("showUrlAction");
     const urlBoxContainer = document.getElementById("urlBoxContainer");
     const webCalInput = document.getElementById("webCal");
+    const subscribeButtons = document.getElementById("subscribeButtons");
     const appleCalBtn = document.getElementById("appleCalBtn");
     const googleCalBtn = document.getElementById("googleCalBtn");
     const outlookCalLink = document.getElementById("outlookCalLink");
+    const outlook365Link = document.getElementById("outlook365Link");
     const downloadIcsLink = document.getElementById("downloadIcsLink");
     const shareStationBtn = document.getElementById("shareStationBtn");
     const optNow = document.getElementById("optNow");
     const prevDaysBtn = document.getElementById("prevDaysBtn");
     const todayBtn = document.getElementById("todayBtn");
     const nextDaysBtn = document.getElementById("nextDaysBtn");
+    const calRangeStatus = document.getElementById("calRangeStatus");
     const unitRadios = document.querySelectorAll('input[name="tideUnits"]');
     const modeRadios = document.querySelectorAll('input[name="tideMode"]');
     const inspector = document.getElementById("eventInspector");
     const inspectorClose = document.getElementById("inspectorClose");
+    const gcalDialog = document.getElementById("gcalDialog");
+    const gcalDialogClose = document.getElementById("gcalDialogClose");
+    const gcalDialogCopyStatus = document.getElementById("gcalDialogCopyStatus");
+    const gcalCopyBtn = document.getElementById("gcalCopyBtn");
+    const gcalOpenAnyway = document.getElementById("gcalOpenAnyway");
 
     wireCopyButtons();
+
+    if (!isApplePlatform() && subscribeButtons && googleCalBtn && appleCalBtn) {
+      googleCalBtn.classList.remove("btn-secondary");
+      googleCalBtn.classList.add("btn-primary");
+      appleCalBtn.classList.remove("btn-primary");
+      appleCalBtn.classList.add("btn-secondary");
+      subscribeButtons.insertBefore(googleCalBtn, appleCalBtn);
+    }
 
     function formatStationDisplayName(station) {
       if (!station) return "";
@@ -364,6 +424,15 @@
         return `${station.name}, ${station.state}`;
       }
       return station.name;
+    }
+
+    function formatDistance(km) {
+      if (!Number.isFinite(km) || km <= 0.05) return "";
+      if (state.units === "metric") {
+        return km >= 100 ? `${Math.round(km)} km` : `${km.toFixed(1)} km`;
+      }
+      const mi = km * 0.621371;
+      return mi >= 100 ? `${Math.round(mi)} mi` : `${mi.toFixed(1)} mi`;
     }
 
     function setSyncStatus(text, statusState) {
@@ -390,19 +459,30 @@
       const calPath = `sunblock.app/tide/${query}`;
       const webcalUrl = `webcal://${calPath}`;
       const httpsUrl = `https://${calPath}`;
+      const gcalUrl = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}`;
       const calTitle = `Sunblock Tides (${state.stationName})`;
 
       webCalInput.value = httpsUrl;
       appleCalBtn.href = webcalUrl;
-      googleCalBtn.href = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}`;
+      googleCalBtn.href = gcalUrl;
+      if (gcalOpenAnyway) gcalOpenAnyway.href = gcalUrl;
       outlookCalLink.href = buildOutlookSubscribeUrl(httpsUrl, calTitle);
+      if (outlook365Link) outlook365Link.href = buildOutlook365SubscribeUrl(httpsUrl, calTitle);
       downloadIcsLink.href = httpsUrl;
+
+      if (state.resolved) {
+        for (const el of [appleCalBtn, googleCalBtn, outlookCalLink, outlook365Link, downloadIcsLink]) {
+          el?.removeAttribute("aria-disabled");
+        }
+      }
 
       if (state.resolved && state.persistPrefs) {
         saveState(STORAGE_KEY, {
           stationId: state.stationId,
           stationName: state.stationName,
           timezone: state.timezone,
+          lat: state.lat,
+          lon: state.lon,
           distanceKm: state.distanceKm,
           units: state.units,
           mode: state.mode,
@@ -415,14 +495,11 @@
       if (!nearbyEl) return;
       nearbyEl.textContent = "";
       const list = nearbyStations.slice(0, 5);
-      if (list.length <= 1) {
-        nearbyEl.hidden = true;
-        return;
-      }
+      if (list.length <= 1) return;
 
       const label = document.createElement("span");
       label.className = "nearby-label";
-      label.textContent = "Nearby:";
+      label.textContent = (list[0]?.distanceKm > 160) ? "Closest US:" : "Nearby:";
       nearbyEl.appendChild(label);
 
       list.forEach((s) => {
@@ -432,12 +509,10 @@
         btn.setAttribute("aria-pressed", s.id === state.stationId ? "true" : "false");
         btn.textContent = s.name.split(",")[0];
         btn.addEventListener("click", () => {
-          applyStation(s);
+          applyStation(s, { recomputeNearby: false });
         });
         nearbyEl.appendChild(btn);
       });
-
-      nearbyEl.hidden = false;
     }
 
     let previewAbort = null;
@@ -464,9 +539,9 @@
       }
 
       try {
-        const { model } = await fetchTidePreview(reqOpts, previewAbort.signal);
+        const { model, stale } = await fetchTidePreview(reqOpts, previewAbort.signal);
         currentModel = model;
-        setSyncStatus("NOAA MLLW", "synced");
+        setSyncStatus(stale ? "Cached" : "NOAA MLLW", stale ? "stale" : "synced");
         renderTideCalendar();
       } catch (err) {
         if (err.name === "AbortError") return;
@@ -475,11 +550,11 @@
           currentModel = { dailySummary: [], events: [], unitLabel: state.units === "metric" ? "m" : "ft", timezone: state.timezone };
           setSyncStatus("Offline", "offline");
           renderTideCalendar();
+        } else {
+          setSyncStatus("Cached", "stale");
         }
       }
     }
-
-    const supportsNativePopover = Object.hasOwn(HTMLElement.prototype, "popover");
 
     function openEventInspector(ev) {
       const titleEl = document.getElementById("inspectorTitle");
@@ -495,39 +570,70 @@
         ? `${dateStr} · Daily tide schedule`
         : `${dateStr}${clock ? ` at ${clock}` : ""} · ${ev.kind === "now" ? "15 min" : "30 min"}`;
       descEl.textContent = ev.description || "NOAA harmonic tide prediction (MLLW)";
+      descEl.classList.toggle("is-mono", ev.kind === "allday");
       locEl.textContent = `NOAA #${state.stationId} · ${state.stationName}`;
 
-      if (supportsNativePopover) {
-        inspector.showPopover();
+      if (typeof inspector.showModal === "function") {
+        if (!inspector.open) inspector.showModal();
       } else {
-        inspector.classList.add("is-open");
+        inspector.setAttribute("open", "");
       }
     }
 
-    function closeEventInspector() {
-      if (!inspector) return;
-      if (supportsNativePopover) {
-        if (inspector.matches(":popover-open")) inspector.hidePopover();
+    function closeDialog(dlg) {
+      if (!dlg) return;
+      if (typeof dlg.close === "function") {
+        if (dlg.open) dlg.close();
       } else {
-        inspector.classList.remove("is-open");
+        dlg.removeAttribute("open");
       }
     }
 
-    if (inspectorClose) {
-      inspectorClose.addEventListener("click", closeEventInspector);
-    }
+    inspectorClose?.addEventListener("click", () => closeDialog(inspector));
+    inspector?.addEventListener("click", (e) => {
+      if (e.target === inspector) closeDialog(inspector);
+    });
 
-    if (!supportsNativePopover && inspector) {
-      document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && inspector.classList.contains("is-open")) {
-          closeEventInspector();
+    gcalDialogClose?.addEventListener("click", () => closeDialog(gcalDialog));
+    gcalDialog?.addEventListener("click", (e) => {
+      if (e.target === gcalDialog) closeDialog(gcalDialog);
+    });
+
+    gcalCopyBtn?.addEventListener("click", async () => {
+      const ok = await copyTextToClipboard(webCalInput.value, webCalInput);
+      if (gcalDialogCopyStatus) {
+        gcalDialogCopyStatus.textContent = ok ? "Copied feed URL." : "Copy failed — use the direct URL field.";
+      }
+    });
+
+    googleCalBtn.addEventListener("click", async (e) => {
+      if (!state.resolved) {
+        e.preventDefault();
+        return;
+      }
+      if (isMobileDevice() && gcalDialog) {
+        e.preventDefault();
+        const ok = await copyTextToClipboard(webCalInput.value, webCalInput);
+        if (gcalDialogCopyStatus) {
+          gcalDialogCopyStatus.textContent = ok ? "Feed URL copied to clipboard." : "Tap Copy URL below to copy your feed.";
         }
-      });
+        if (typeof gcalDialog.showModal === "function") {
+          if (!gcalDialog.open) gcalDialog.showModal();
+        } else {
+          gcalDialog.setAttribute("open", "");
+        }
+      }
+    });
+
+    function formatDayLabel(d) {
+      return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
     }
 
-    function renderTideCalendar() {
+    function renderTideCalendar(announceRange = false) {
       const model = currentModel;
       const tzNow = getCurrentTimeInTimezone(model.timezone || state.timezone);
+      const isNarrow = narrowQuery.matches;
+      const decimals = state.units === "metric" ? 2 : 1;
       const totalAvailDays = model.dailySummary?.length || 0;
       const maxOffset = Math.max(0, totalAvailDays - 3);
       if (state.dayOffset > maxOffset) state.dayOffset = maxOffset;
@@ -547,6 +653,10 @@
             new Date(baseLocal.getFullYear(), baseLocal.getMonth(), baseLocal.getDate() + state.dayOffset + 1),
             new Date(baseLocal.getFullYear(), baseLocal.getMonth(), baseLocal.getDate() + state.dayOffset + 2)
           ];
+
+      if (announceRange && calRangeStatus) {
+        calRangeStatus.textContent = `Showing ${formatDayLabel(days[0])} to ${formatDayLabel(days[2])}`;
+      }
 
       const monthTitle = document.getElementById("calMonthTitle");
       if (monthTitle) {
@@ -577,10 +687,21 @@
         const allDayEl = document.getElementById(`allDay${idx}`);
         const summary = sliceSummaries[idx];
         if (allDayEl) {
-          if (summary && summary.maxHigh !== null && summary.minLow !== null) {
-            const rangeText = `H ${summary.maxHigh.toFixed(1)} ${unitLabel} · L ${summary.minLow.toFixed(1)} ${unitLabel}`;
-            allDayEl.textContent = rangeText;
-            allDayEl.title = `${rangeText} — click for full tide schedule`;
+          if (summary && (summary.maxHigh !== null || summary.minLow !== null)) {
+            let fullRangeText = "";
+            let compactRangeText = "";
+            if (summary.maxHigh !== null && summary.minLow !== null) {
+              fullRangeText = `H ${summary.maxHigh.toFixed(decimals)} ${unitLabel} · L ${summary.minLow.toFixed(decimals)} ${unitLabel}`;
+              compactRangeText = `${summary.maxHigh.toFixed(decimals)} / ${summary.minLow.toFixed(decimals)} ${unitLabel}`;
+            } else if (summary.maxHigh !== null) {
+              fullRangeText = `H ${summary.maxHigh.toFixed(decimals)} ${unitLabel}`;
+              compactRangeText = fullRangeText;
+            } else {
+              fullRangeText = `L ${summary.minLow.toFixed(decimals)} ${unitLabel}`;
+              compactRangeText = fullRangeText;
+            }
+            allDayEl.textContent = isNarrow ? compactRangeText : fullRangeText;
+            allDayEl.title = `${fullRangeText} — click for full tide schedule`;
             allDayEl.disabled = !summary.briefing;
             allDayEl.onclick = summary.briefing ? () => openEventInspector(summary.briefing) : null;
           } else {
@@ -596,7 +717,9 @@
       const cardHeightPct = 10.5;
 
       for (let dayIdx = 0; dayIdx < 3; dayIdx++) {
-        const isoDatePrefix = formatLocalDateKey(days[dayIdx]);
+        const dayObj = days[dayIdx];
+        const dayLabel = formatDayLabel(dayObj);
+        const isoDatePrefix = formatLocalDateKey(dayObj);
         const container = document.getElementById(`eventsDay${dayIdx}`);
         if (!container) continue;
         container.textContent = "";
@@ -628,8 +751,6 @@
           return { ...ev, topPct };
         });
 
-        // Reverse pass so late-night "Now" + High/Low tide cards stay inside the grid,
-        // followed by a bounded forward pass so top-clamped items never overlap each other.
         for (let k = positionedTides.length - 2; k >= 0; k--) {
           const maxAllowedTop = positionedTides[k + 1].topPct - cardHeightPct - 1.5;
           if (positionedTides[k].topPct > maxAllowedTop) {
@@ -655,12 +776,22 @@
 
           const textEl = document.createElement("span");
           textEl.className = "event-sunblock-text";
-          const labelText = ev.kind === "now"
+          const clock = ev.clock || formatClockFromIso(ev.isoStart);
+          const fullLabel = ev.kind === "now"
             ? ev.summary
-            : `${ev.summary} · ${ev.clock || formatClockFromIso(ev.isoStart)}`;
-          textEl.textContent = labelText;
-          btn.title = labelText;
-          btn.setAttribute("aria-label", labelText);
+            : `${ev.summary} · ${clock}`;
+
+          let visibleText = fullLabel;
+          if (isNarrow && ev.kind !== "now" && clock) {
+            const shortClock = clock.replace(" AM", "a").replace(" PM", "p");
+            const arrow = ev.kind === "high" ? "↑" : "↓";
+            const heightStr = Number.isFinite(ev.height) ? `${ev.height.toFixed(decimals)} ${unitLabel}` : "";
+            visibleText = heightStr ? `${shortClock} ${arrow} ${heightStr}` : `${shortClock} ${ev.summary}`;
+          }
+
+          textEl.textContent = visibleText;
+          btn.setAttribute("aria-label", `${visibleText}, ${dayLabel}`);
+          btn.title = `${fullLabel} (${dayLabel})`;
 
           btn.appendChild(textEl);
           btn.addEventListener("click", () => openEventInspector(ev));
@@ -669,25 +800,33 @@
       }
     }
 
-    function applyStation(station, { resetOffset = true, persist = true } = {}) {
+    narrowQuery.addEventListener?.("change", () => renderTideCalendar(false));
+
+    function applyStation(station, { resetOffset = true, persist = true, recomputeNearby = true } = {}) {
       state.stationId = station.id;
       state.stationName = formatStationDisplayName(station);
       if (station.tz) state.timezone = station.tz;
+      if (Number.isFinite(station.lat) && Number.isFinite(station.lon)) {
+        state.lat = station.lat;
+        state.lon = station.lon;
+      }
       state.distanceKm = Number.isFinite(station.distanceKm) ? station.distanceKm : null;
       if (resetOffset) state.dayOffset = 0;
       state.resolved = true;
       state.persistPrefs = persist;
 
-      stationLabel.textContent = state.stationName;
-      const metaParts = [`NOAA Station ${state.stationId}`];
-      if (state.distanceKm !== null && state.distanceKm > 0.05) {
-        const miles = state.distanceKm * 0.621371;
-        metaParts.push(state.units === "metric"
-          ? `${state.distanceKm.toFixed(1)} km away`
-          : `${miles.toFixed(1)} mi away`);
+      if (recomputeNearby && allStations.length > 0 && Number.isFinite(station.lat) && Number.isFinite(station.lon)) {
+        nearbyStations = findNearestTideStations(allStations, station.lat, station.lon, 6);
       }
+
+      stationLabel.textContent = state.stationName;
+      stationTrigger.setAttribute("aria-label", `${state.stationName}, change NOAA station`);
+
+      const metaParts = [`NOAA Station ${state.stationId}`];
+      const distText = formatDistance(state.distanceKm);
+      if (distText) metaParts.push(`${distText} away`);
       if (state.country && state.country !== "US") {
-        metaParts.push("US coastal stations");
+        metaParts.push("US NOAA only");
       }
       stationMeta.textContent = metaParts.join(" · ");
 
@@ -696,52 +835,74 @@
       refreshPreview();
     }
 
-    // 14-day Tide Pager + Keyboard Navigation
     function stepOffset(delta) {
       const total = currentModel.dailySummary?.length || 3;
       const maxOffset = Math.max(0, total - 3);
-      state.dayOffset = Math.max(0, Math.min(maxOffset, state.dayOffset + delta));
-      renderTideCalendar();
+      const next = Math.max(0, Math.min(maxOffset, state.dayOffset + delta));
+      if (next === state.dayOffset) return;
+      state.dayOffset = next;
+      renderTideCalendar(true);
     }
 
     prevDaysBtn.addEventListener("click", () => stepOffset(-3));
     nextDaysBtn.addEventListener("click", () => stepOffset(3));
     todayBtn.addEventListener("click", () => {
       state.dayOffset = 0;
-      renderTideCalendar();
+      renderTideCalendar(true);
     });
 
     document.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "Escape" && !urlBoxContainer.hasAttribute("hidden") && !document.querySelector("dialog[open]")) {
+        toggleUrlDisclosure(false);
+        waveToggle.focus();
+        return;
+      }
+      if (document.querySelector("dialog[open]")) return;
+      if (!stationSearchWrap.hidden) return;
       const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "BUTTON" || tag === "A") return;
       if (e.key === "ArrowLeft") {
         stepOffset(-3);
       } else if (e.key === "ArrowRight") {
         stepOffset(3);
-      } else if (e.key === "t" || e.key === "T") {
-        state.dayOffset = 0;
-        renderTideCalendar();
       }
     });
 
-    // Station Search Combobox (3,502 NOAA tide prediction stations)
+    // Station Search Combobox (NOAA tide prediction stations)
     let currentMatches = [];
     let activeIndex = -1;
     let lastCompEndAt = null;
+
+    function setStationSearchStatus(msg) {
+      if (!stationSearchStatus) return;
+      if (msg) {
+        stationSearchStatus.textContent = msg;
+        stationSearchStatus.hidden = false;
+      } else {
+        stationSearchStatus.textContent = "";
+        stationSearchStatus.hidden = true;
+      }
+    }
 
     function openStationSearch() {
       stationSearchWrap.hidden = false;
       stationTrigger.setAttribute("aria-expanded", "true");
       stationInput.value = "";
       stationInput.focus();
-      renderStationResults(nearbyStations.slice(0, 6), false);
+      if (!stationsLoaded && nearbyStations.length === 0) {
+        renderStationResults([], false);
+        setStationSearchStatus("Loading stations");
+      } else {
+        renderStationResults(nearbyStations.slice(0, 6), false);
+      }
     }
 
     function closeStationSearch(returnFocus = false) {
       stationSearchWrap.hidden = true;
       stationTrigger.setAttribute("aria-expanded", "false");
       stationResults.hidden = true;
+      setStationSearchStatus("");
       stationInput.setAttribute("aria-expanded", "false");
       stationInput.removeAttribute("aria-activedescendant");
       currentMatches = [];
@@ -756,20 +917,13 @@
 
       if (items.length === 0) {
         stationInput.removeAttribute("aria-activedescendant");
-        if (showEmptyState) {
-          const emptyLi = document.createElement("li");
-          emptyLi.className = "search-empty";
-          emptyLi.textContent = "No matching NOAA tide stations";
-          stationResults.appendChild(emptyLi);
-          stationResults.hidden = false;
-          stationInput.setAttribute("aria-expanded", "true");
-        } else {
-          stationResults.hidden = true;
-          stationInput.setAttribute("aria-expanded", "false");
-        }
+        stationResults.hidden = true;
+        stationInput.setAttribute("aria-expanded", "false");
+        setStationSearchStatus(showEmptyState ? (stationsLoaded ? "No matching NOAA tide stations" : "Loading stations") : "");
         return;
       }
 
+      setStationSearchStatus("");
       items.forEach((s, idx) => {
         const li = document.createElement("li");
         li.id = `sta-opt-${idx}`;
@@ -783,10 +937,11 @@
 
         const subSpan = document.createElement("span");
         subSpan.className = "search-option-sub";
-        const distPart = Number.isFinite(s.distanceKm) ? ` · ${(s.distanceKm * 0.621371).toFixed(1)} mi` : "";
-        subSpan.textContent = `Station ${s.id}${distPart}`;
+        const distLabel = formatDistance(s.distanceKm);
+        subSpan.textContent = distLabel ? `Station ${s.id} · ${distLabel}` : `Station ${s.id}`;
 
         li.append(nameSpan, subSpan);
+        li.addEventListener("pointerenter", () => updateActiveOption(idx, false));
         li.addEventListener("mousedown", (e) => {
           e.preventDefault();
         });
@@ -802,12 +957,27 @@
       stationInput.setAttribute("aria-activedescendant", "sta-opt-0");
     }
 
-    function updateActiveOption(nextIdx) {
+    function updateActiveOption(nextIdx, scroll = true) {
       if (currentMatches.length === 0) return;
       activeIndex = (nextIdx + currentMatches.length) % currentMatches.length;
       const options = stationResults.querySelectorAll('[role="option"]');
       options.forEach((opt, i) => opt.setAttribute("aria-selected", i === activeIndex ? "true" : "false"));
       stationInput.setAttribute("aria-activedescendant", `sta-opt-${activeIndex}`);
+      if (scroll) options[activeIndex]?.scrollIntoView({ block: "nearest" });
+    }
+
+    function runStationFilter() {
+      const q = stationInput.value.trim();
+      if (!q) {
+        renderStationResults(nearbyStations.slice(0, 6), false);
+        return;
+      }
+      if (!stationsLoaded) {
+        renderStationResults([], true);
+        return;
+      }
+      const matches = searchTideStations(allStations, q, 8);
+      renderStationResults(matches, true);
     }
 
     stationTrigger.addEventListener("click", () => {
@@ -827,15 +997,7 @@
       lastCompEndAt = e.timeStamp;
     });
 
-    stationInput.addEventListener("input", () => {
-      const q = stationInput.value.trim();
-      if (!q) {
-        renderStationResults(nearbyStations.slice(0, 6), false);
-        return;
-      }
-      const matches = searchTideStations(allStations, q, 8);
-      renderStationResults(matches, true);
-    });
+    stationInput.addEventListener("input", runStationFilter);
 
     stationInput.addEventListener("keydown", (event) => {
       if (event.key === "ArrowDown") {
@@ -847,6 +1009,8 @@
       } else if (event.key === "Escape") {
         event.preventDefault();
         closeStationSearch(true);
+      } else if (event.key === "Tab") {
+        closeStationSearch(false);
       } else if (event.key === "Enter") {
         event.preventDefault();
         if (event.isComposing || event.keyCode === 229) return;
@@ -864,27 +1028,38 @@
         setSyncStatus("GPS unavailable", "offline");
         return;
       }
+      locateBtn.setAttribute("aria-busy", "true");
       setSyncStatus("Locating GPS", "loading");
       navigator.geolocation.getCurrentPosition(
         async (pos) => {
+          locateBtn.removeAttribute("aria-busy");
+          const { latitude, longitude } = pos.coords;
+          state.country = isUsCoordinates(latitude, longitude) ? "US" : "INTL";
           try {
             const stations = allStations.length > 0 ? allStations : await fetchNoaaTideStations();
             allStations = stations;
-            nearbyStations = findNearestTideStations(stations, pos.coords.latitude, pos.coords.longitude, 6);
-            if (nearbyStations.length > 0) applyStation(nearbyStations[0]);
+            stationsLoaded = stations.length > 0;
+            nearbyStations = findNearestTideStations(stations, latitude, longitude, 6);
+            if (nearbyStations.length > 0) applyStation(nearbyStations[0], { recomputeNearby: false });
           } catch (err) {
             console.error("GPS station lookup failed:", err);
             setSyncStatus("Station lookup failed", "offline");
           }
         },
-        () => {
-          setSyncStatus("GPS denied", "offline");
+        (err) => {
+          locateBtn.removeAttribute("aria-busy");
+          const msg = err?.code === 1
+            ? "Location blocked"
+            : err?.code === 3
+              ? "GPS timed out"
+              : "Location unavailable";
+          setSyncStatus(msg, "offline");
         },
-        { enableHighAccuracy: true, timeout: 10000 }
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
       );
     });
 
-    // Toggle direct webcal URL disclosure
+    // Toggle direct URL disclosure
     function toggleUrlDisclosure(forceOpen = false) {
       const shouldOpen = forceOpen || urlBoxContainer.hasAttribute("hidden");
       if (shouldOpen) {
@@ -900,26 +1075,38 @@
     }
 
     waveToggle.addEventListener("click", () => toggleUrlDisclosure(false));
-    showUrlAction.addEventListener("click", () => toggleUrlDisclosure(true));
+
+    let copyActionTimer = null;
+    showUrlAction.addEventListener("click", async () => {
+      if (!state.resolved || !webCalInput.value) return;
+      const ok = await copyTextToClipboard(webCalInput.value, webCalInput);
+      if (ok) {
+        clearTimeout(copyActionTimer);
+        showUrlAction.textContent = "Copied";
+        copyActionTimer = setTimeout(() => { showUrlAction.textContent = "Copy calendar URL"; }, 1800);
+      } else {
+        toggleUrlDisclosure(true);
+      }
+    });
 
     if (shareStationBtn) {
       shareStationBtn.addEventListener("click", async () => {
+        if (!state.resolved) return;
         const shareUrl = `https://sunblock.app/tide.html${buildSubscriptionQuery()}`;
         const shareTitle = `Sunblock Tide Calendar — ${state.stationName}`;
         if (navigator.share) {
           try {
             await navigator.share({ title: shareTitle, url: shareUrl });
             return;
-          } catch {
-            // User canceled or unsupported
+          } catch (err) {
+            if (err?.name === "AbortError") return;
           }
         }
-        try {
-          await navigator.clipboard.writeText(shareUrl);
-          const orig = shareStationBtn.textContent;
+        const ok = await copyTextToClipboard(shareUrl);
+        if (ok) {
           shareStationBtn.textContent = "Link copied";
-          setTimeout(() => { shareStationBtn.textContent = orig; }, 1800);
-        } catch {
+          setTimeout(() => { shareStationBtn.textContent = "Share"; }, 1800);
+        } else {
           toggleUrlDisclosure(true);
         }
       });
@@ -933,8 +1120,10 @@
           id: state.stationId,
           name: state.stationName,
           tz: state.timezone,
+          lat: state.lat,
+          lon: state.lon,
           distanceKm: state.distanceKm
-        }, { resetOffset: false });
+        }, { resetOffset: false, persist: state.persistPrefs, recomputeNearby: false });
       });
     });
 
@@ -953,7 +1142,10 @@
       refreshPreview();
     });
 
-    // Startup: fetch NOAA tide stations (0ms from localStorage on repeat visits) in parallel with IP location
+    function validCoord(lat, lon) {
+      return Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+    }
+
     renderTideCalendar();
 
     async function init() {
@@ -963,6 +1155,8 @@
       const qTz = urlParams.get("tz");
       const qLat = Number.parseFloat(urlParams.get("lat"));
       const qLon = Number.parseFloat(urlParams.get("lon"));
+      const hintLat = Number.parseFloat(urlParams.get("hintLat"));
+      const hintLon = Number.parseFloat(urlParams.get("hintLon"));
       const qUnits = urlParams.get("units")?.toLowerCase();
       const qMode = urlParams.get("mode")?.toLowerCase();
 
@@ -982,41 +1176,52 @@
         state.timezone = qTz.trim();
       }
 
-      const stationsPromise = fetchNoaaTideStations().catch((err) => {
-        console.error("Could not load NOAA stations:", err);
-        return [];
-      });
+      const stationsPromise = fetchNoaaTideStations()
+        .then((stations) => {
+          allStations = stations;
+          stationsLoaded = stations.length > 0;
+          if (!stationSearchWrap.hidden) runStationFilter();
+          return stations;
+        })
+        .catch((err) => {
+          console.error("Could not load NOAA stations:", err);
+          stationsLoaded = true;
+          if (!stationSearchWrap.hidden) setStationSearchStatus("Station list unavailable");
+          return [];
+        });
 
       if (qId && /^[A-Za-z0-9_-]{1,20}$/.test(qId)) {
         const initialTz = state.timezone;
-        applyStation({ id: qId, name: qLoc || `Station ${qId}`, tz: initialTz }, { persist: false });
-        allStations = await stationsPromise;
-        const found = allStations.find((s) => s.id === qId);
+        applyStation({ id: qId, name: qLoc || `Station ${qId}`, tz: initialTz }, { persist: false, recomputeNearby: false });
+        const stations = await stationsPromise;
+        const found = stations.find((s) => s.id === qId);
         if (found) {
-          nearbyStations = findNearestTideStations(allStations, found.lat, found.lon, 6);
+          nearbyStations = findNearestTideStations(stations, found.lat, found.lon, 6);
           const resolvedName = qLoc || formatStationDisplayName(found);
           const resolvedTz = qTz ? initialTz : (found.tz || initialTz);
           const tzChanged = resolvedTz !== state.timezone;
           state.stationName = resolvedName;
           state.timezone = resolvedTz;
+          state.lat = found.lat;
+          state.lon = found.lon;
           state.distanceKm = null;
           stationLabel.textContent = state.stationName;
+          stationTrigger.setAttribute("aria-label", `${state.stationName}, change NOAA station`);
           stationMeta.textContent = `NOAA Station ${state.stationId}`;
           renderNearbyPills();
           syncLinksAndPersistence();
-          if (tzChanged) {
-            refreshPreview();
-          }
+          if (tzChanged) refreshPreview();
         }
         return;
       }
 
-      if (!qId && Number.isFinite(qLat) && Number.isFinite(qLon) && qLat >= -90 && qLat <= 90 && qLon >= -180 && qLon <= 180) {
-        allStations = await stationsPromise;
-        if (allStations.length > 0) {
-          nearbyStations = findNearestTideStations(allStations, qLat, qLon, 6);
+      if (!qId && validCoord(qLat, qLon)) {
+        state.country = isUsCoordinates(qLat, qLon) ? "US" : "INTL";
+        const stations = await stationsPromise;
+        if (stations.length > 0) {
+          nearbyStations = findNearestTideStations(stations, qLat, qLon, 6);
           if (nearbyStations.length > 0) {
-            applyStation(nearbyStations[0], { persist: false });
+            applyStation(nearbyStations[0], { persist: false, recomputeNearby: false });
             return;
           }
         }
@@ -1037,14 +1242,18 @@
           id: saved.stationId,
           name: saved.stationName,
           tz: state.timezone,
+          lat: saved.lat,
+          lon: saved.lon,
           distanceKm: saved.distanceKm
-        });
-        allStations = await stationsPromise;
-        const found = allStations.find((s) => s.id === saved.stationId);
+        }, { recomputeNearby: false });
+        const stations = await stationsPromise;
+        const found = stations.find((s) => s.id === saved.stationId);
         if (found) {
-          nearbyStations = findNearestTideStations(allStations, found.lat, found.lon, 6);
+          state.lat = found.lat;
+          state.lon = found.lon;
+          nearbyStations = findNearestTideStations(stations, found.lat, found.lon, 6);
           if (!qTz && found.tz && found.tz !== state.timezone) {
-            applyStation({ ...found, distanceKm: saved.distanceKm }, { resetOffset: false });
+            applyStation({ ...found, distanceKm: saved.distanceKm }, { resetOffset: false, recomputeNearby: false });
           } else {
             renderNearbyPills();
           }
@@ -1052,23 +1261,34 @@
         return;
       }
 
+      if (validCoord(hintLat, hintLon)) {
+        state.country = isUsCoordinates(hintLat, hintLon) ? "US" : "INTL";
+        const stations = await stationsPromise;
+        if (stations.length > 0) {
+          nearbyStations = findNearestTideStations(stations, hintLat, hintLon, 6);
+          if (nearbyStations.length > 0) {
+            applyStation(nearbyStations[0], { recomputeNearby: false });
+            return;
+          }
+        }
+      }
+
       const [stations, locResult] = await Promise.all([
         stationsPromise,
         detectIpLocation().catch(() => ({ lat: 42.56, lon: -70.88, name: "Beverly, MA", country: "US" }))
       ]);
 
-      allStations = stations;
-      state.country = locResult.country || "US";
+      state.country = locResult.country || (isUsCoordinates(locResult.lat, locResult.lon) ? "US" : "INTL");
 
-      if (allStations.length > 0) {
-        nearbyStations = findNearestTideStations(allStations, locResult.lat, locResult.lon, 6);
+      if (stations.length > 0) {
+        nearbyStations = findNearestTideStations(stations, locResult.lat, locResult.lon, 6);
         if (nearbyStations.length > 0) {
-          applyStation(nearbyStations[0]);
+          applyStation(nearbyStations[0], { recomputeNearby: false });
           return;
         }
       }
 
-      applyStation({ id: "8443970", name: "Boston, MA", tz: "America/New_York" });
+      applyStation({ id: "8443970", name: "Boston, MA", tz: "America/New_York" }, { recomputeNearby: false });
     }
 
     init();

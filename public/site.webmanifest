@@ -1,0 +1,21 @@
+{
+  "name": "Sunblock — Weather & Tide Calendar",
+  "short_name": "Sunblock",
+  "description": "Daily weather briefings and NOAA tide calendars for Apple Calendar, Google Calendar, and Outlook.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbfbf9",
+  "theme_color": "#2d6a4f",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

@@ -1,13 +1,11 @@
-// Browser-only geolocation, search, NOAA station lookup, localStorage SWR cache, and UI helpers.
-// All forecast, NWS alert, AQI, and tide modeling lives in ./sunblock-engine.js (shared with worker.js).
+// Browser-only geolocation (/geo via Cloudflare request.cf), search (/api/geocode),
+// edge-cached weather/tide previews (/api/preview, /api/tide, /api/stations.json),
+// platform detection, and clipboard helpers.
+// Forecast and tide modeling lives solely in ./sunblock-engine.js (shared with worker.js).
 
 import {
-  WMO_INFO,
-  addDaysToDateKey,
-  aqiCategory,
   buildTideModel,
   buildWeatherModel,
-  compassDirection,
   convertMetricForecastToImperial,
   formatLocalClock,
   isUsCoordinates,
@@ -15,11 +13,8 @@ import {
 } from "./sunblock-engine.js";
 
 export {
-  WMO_INFO,
-  addDaysToDateKey,
-  aqiCategory,
-  compassDirection,
   convertMetricForecastToImperial,
+  isUsCoordinates,
   noaaStationToTimeZone
 };
 
@@ -39,16 +34,6 @@ export const US_STATES = {
   "District of Columbia": "DC"
 };
 
-const STATE_BOUNDS = {
-  ND: { minLat: 45.9, maxLat: 49.0, minLon: -104.1, maxLon: -96.5 },
-  MA: { minLat: 41.2, maxLat: 42.9, minLon: -73.5, maxLon: -69.9 },
-  NH: { minLat: 42.7, maxLat: 45.3, minLon: -72.6, maxLon: -70.7 },
-  VT: { minLat: 42.7, maxLat: 45.0, minLon: -73.4, maxLon: -71.5 },
-  ME: { minLat: 43.0, maxLat: 47.5, minLon: -71.1, maxLon: -66.9 },
-  RI: { minLat: 41.1, maxLat: 42.0, minLon: -71.9, maxLon: -71.1 },
-  CT: { minLat: 40.9, maxLat: 42.1, minLon: -73.7, maxLon: -71.8 }
-};
-
 export function earthDistanceKm(lat1, lon1, lat2, lon2) {
   const toRad = (deg) => deg * (Math.PI / 180);
   const R = 6371;
@@ -60,33 +45,21 @@ export function earthDistanceKm(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
-export function median(nums) {
-  const sorted = [...nums].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+export function isApplePlatform() {
+  if (typeof navigator === "undefined") return true;
+  const ua = navigator.userAgent || "";
+  const plat = navigator.userAgentData?.platform || navigator.platform || "";
+  return /Mac|iPhone|iPad|iPod/i.test(plat) || /Mac OS X|iPhone|iPad|iPod/i.test(ua);
 }
 
-export function selectConsensusCluster(valid) {
-  const precise = valid.filter((v) => !(v.accuracy > 500));
-  const pool = precise.length > 0 ? precise : valid;
-  if (pool.length <= 1) return pool;
-  if (pool.length === 2) {
-    return earthDistanceKm(pool[0].lat, pool[0].lon, pool[1].lat, pool[1].lon) <= 250 ? pool : [pool[0]];
-  }
-  const medLat = median(pool.map((v) => v.lat));
-  const medLon = median(pool.map((v) => v.lon));
-  const inliers = pool.filter((v) => earthDistanceKm(v.lat, v.lon, medLat, medLon) <= 250);
-  if (inliers.length > 0) return inliers;
-
-  let bestCluster = [pool[0]];
-  for (const candidate of pool) {
-    const neighbors = pool.filter((v) => earthDistanceKm(v.lat, v.lon, candidate.lat, candidate.lon) <= 250);
-    if (neighbors.length > bestCluster.length) bestCluster = neighbors;
-  }
-  return bestCluster;
+export function isMobileDevice() {
+  if (typeof window === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPad|iPod|Android/i.test(ua)) return true;
+  return window.matchMedia?.("(pointer: coarse) and (max-width: 820px)")?.matches || false;
 }
 
-function fetchWithTimeout(url, timeoutMs = 3000, externalSignal) {
+function fetchWithTimeout(url, timeoutMs = 4500, externalSignal) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   if (externalSignal) {
@@ -107,237 +80,77 @@ export function formatRegionCode(region, regionCode, country) {
   return regionCode || region || "";
 }
 
-function isStateCoordinateMismatch(stateAbbr, lat, lon) {
-  if (!stateAbbr || !STATE_BOUNDS[stateAbbr]) return false;
-  const b = STATE_BOUNDS[stateAbbr];
-  return lat < b.minLat || lat > b.maxLat || lon < b.minLon || lon > b.maxLon;
-}
-
 const REV_GEO_LS_KEY = "sunblock_revgeo_v1";
 
 export async function reverseGeocodeCoords(lat, lon) {
   const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
-  const cachedMap = loadSavedState(REV_GEO_LS_KEY) || {};
+  const rawMap = loadSavedState(REV_GEO_LS_KEY);
+  const cachedMap = rawMap && typeof rawMap === "object" && !Array.isArray(rawMap) ? rawMap : {};
   const cached = cachedMap[key];
-  if (cached && cached.expiresAt > Date.now() && cached.name) {
-    return { name: cached.name, lat, lon, country: cached.country || "US" };
-  }
-
-  const persist = (result) => {
-    const next = { ...cachedMap, [key]: { name: result.name, country: result.country, expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000 } };
-    const keys = Object.keys(next);
-    if (keys.length > 24) delete next[keys[0]];
-    saveState(REV_GEO_LS_KEY, next);
-    return result;
-  };
-
-  try {
-    const bdcRes = await fetchWithTimeout(
-      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&localityLanguage=en`,
-      4000
-    );
-    if (bdcRes.ok) {
-      const bdc = await bdcRes.json();
-      const city = bdc.city || bdc.locality || bdc.principalSubdivision || "";
-      const country = (bdc.countryCode || "US").toUpperCase();
-      const isoSub = bdc.principalSubdivisionCode ? bdc.principalSubdivisionCode.split("-")[1] : "";
-      const stateAbbr = formatRegionCode(bdc.principalSubdivision, isoSub, country);
-      if (city) {
-        const label = stateAbbr && stateAbbr !== city ? `${city}, ${stateAbbr}` : city;
-        return persist({ name: label, lat, lon, country });
-      }
-    }
-  } catch {
-    // Fall through to Nominatim
+  if (cached && cached.expiresAt > Date.now() && typeof cached.name === "string" && cached.name) {
+    return { name: cached.name, lat, lon, country: cached.country || (isUsCoordinates(lat, lon) ? "US" : "") };
   }
 
   const res = await fetchWithTimeout(
-    `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(3)}&lon=${lon.toFixed(3)}`,
-    5000
+    `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&localityLanguage=en`,
+    4500
   );
   if (!res.ok) throw new Error(`Reverse geocode failed: ${res.status}`);
-  const geoData = await res.json();
-  const addr = geoData.address || {};
-  const city = addr.city || addr.town || addr.village || addr.municipality || addr.hamlet || addr.suburb || addr.county || "Your Location";
-  const country = addr.country_code ? addr.country_code.toUpperCase() : "US";
-  const isoState = addr["ISO3166-2-lvl4"] ? addr["ISO3166-2-lvl4"].split("-")[1] : "";
-  const stateAbbr = formatRegionCode(addr.state, isoState || addr.state_code, country);
-  const label = stateAbbr ? `${city}, ${stateAbbr}` : city;
-  return persist({ name: label, lat, lon, country });
+  const bdc = await res.json();
+  const city = bdc.city || bdc.locality || bdc.principalSubdivision || "";
+  const country = (bdc.countryCode || (isUsCoordinates(lat, lon) ? "US" : "")).toUpperCase();
+  const isoSub = bdc.principalSubdivisionCode ? bdc.principalSubdivisionCode.split("-")[1] : "";
+  const stateAbbr = formatRegionCode(bdc.principalSubdivision, isoSub, country);
+  const label = city
+    ? (stateAbbr && stateAbbr !== city ? `${city}, ${stateAbbr}` : city)
+    : `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+
+  const next = { ...cachedMap, [key]: { name: label, country, expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000 } };
+  const keys = Object.keys(next);
+  if (keys.length > 24) delete next[keys[0]];
+  saveState(REV_GEO_LS_KEY, next);
+  return { name: label, lat, lon, country };
 }
 
+// Fast, zero-third-party geolocation via same-origin Cloudflare Worker /geo (request.cf).
 export async function detectIpLocation() {
-  const quorumAbort = new AbortController();
-  const providers = [
-    async () => {
-      const res = await fetchWithTimeout("https://ipinfo.io/json", 2000, quorumAbort.signal);
-      if (!res.ok) throw new Error("ipinfo.io failed");
-      const data = await res.json();
-      const [latStr, lonStr] = (data?.loc || "").split(",");
-      return {
-        lat: Number.parseFloat(latStr),
-        lon: Number.parseFloat(lonStr),
-        city: data?.city || "",
-        region: data?.region || "",
-        country: (data?.country || "US").toUpperCase()
-      };
-    },
-    async () => {
-      const res = await fetchWithTimeout("https://hackmyip.com/api/ip", 2000, quorumAbort.signal);
-      if (!res.ok) throw new Error("HackMyIP failed");
-      const data = await res.json();
-      const loc = data?.data?.location;
-      return {
-        lat: Number.parseFloat(loc?.latitude),
-        lon: Number.parseFloat(loc?.longitude),
-        city: loc?.city || "",
-        region: loc?.region || "",
-        country: (loc?.country || "US").toUpperCase()
-      };
-    },
-    async () => {
-      const res = await fetchWithTimeout("https://ipwho.is/", 2000, quorumAbort.signal);
-      if (!res.ok) throw new Error("ipwho.is failed");
-      const data = await res.json();
-      if (!data?.success) throw new Error("ipwho.is unsuccessful");
-      return {
-        lat: Number.parseFloat(data.latitude),
-        lon: Number.parseFloat(data.longitude),
-        city: data.city || "",
-        region: data.region || "",
-        region_code: data.region_code || "",
-        country: (data.country_code || "US").toUpperCase()
-      };
-    },
-    async () => {
-      const res = await fetchWithTimeout("https://get.geojs.io/v1/ip/geo.json", 2000, quorumAbort.signal);
-      if (!res.ok) throw new Error("GeoJS failed");
-      const data = await res.json();
-      return {
-        lat: Number.parseFloat(data?.latitude),
-        lon: Number.parseFloat(data?.longitude),
-        city: data?.city || "",
-        region: data?.region || "",
-        accuracy: typeof data?.accuracy === "number" ? data.accuracy : undefined,
-        country: (data?.country_code || "US").toUpperCase()
-      };
-    }
-  ];
-
-  const valid = await new Promise((resolve) => {
-    const collected = [];
-    let settledCount = 0;
-    let done = false;
-    let graceTimer = null;
-
-    const finish = () => {
-      if (done) return;
-      done = true;
-      if (graceTimer) clearTimeout(graceTimer);
-      quorumAbort.abort();
-      resolve(collected);
-    };
-
-    const hasAgreement = () => {
-      const precise = collected.filter((v) => !(v.accuracy > 500));
-      if (precise.length < 2) return false;
-      for (let i = 0; i < precise.length; i++) {
-        for (let j = i + 1; j < precise.length; j++) {
-          if (earthDistanceKm(precise[i].lat, precise[i].lon, precise[j].lat, precise[j].lon) <= 250) {
-            return true;
-          }
-        }
-      }
-      return false;
-    };
-
-    for (const runProvider of providers) {
-      runProvider()
-        .then((val) => {
-          if (done) return;
-          if (Number.isFinite(val?.lat) && Number.isFinite(val?.lon)) {
-            collected.push(val);
-            if (hasAgreement()) {
-              finish();
-              return;
-            }
-            if (!graceTimer) {
-              graceTimer = setTimeout(finish, 450);
-            }
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          settledCount++;
-          if (settledCount >= providers.length) finish();
-        });
-    }
-  });
-
-  if (valid.length === 0) {
-    throw new Error("All IP geolocation providers failed");
+  const res = await fetchWithTimeout("/geo", 2500);
+  if (!res.ok) throw new Error(`Edge geo HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data?.ok || !Number.isFinite(data.lat) || !Number.isFinite(data.lon)) {
+    throw new Error("Edge geo unavailable");
   }
-
-  const cluster = selectConsensusCluster(valid);
-  const avgLat = cluster.reduce((sum, item) => sum + item.lat, 0) / cluster.length;
-  const avgLon = cluster.reduce((sum, item) => sum + item.lon, 0) / cluster.length;
-  const best = cluster.find((item) => item.city && item.region) || cluster.find((item) => item.city) || cluster[0];
-
-  const city = best.city || "Your Location";
-  const country = best.country || "US";
-  const stateAbbr = formatRegionCode(best.region, best.region_code, country);
-
-  const isGenericNewEngland = city.toLowerCase().includes("new england") || (best.region || "").toLowerCase().includes("new england");
-  const isNorthDakotaMismatch = (stateAbbr === "ND" || city.toLowerCase() === "new england") && avgLon > -85;
-  const isCoordMismatch = isStateCoordinateMismatch(stateAbbr, avgLat, avgLon);
-
-  if (isGenericNewEngland || isNorthDakotaMismatch || isCoordMismatch) {
-    try {
-      const verified = await reverseGeocodeCoords(avgLat, avgLon);
-      if (verified.name && !verified.name.toLowerCase().includes("new england")) {
-        return verified;
-      }
-    } catch {
-      // Keep consensus metadata
-    }
-  }
-
+  const country = (data.country || "US").toUpperCase();
+  const stateAbbr = formatRegionCode(data.region, data.regionCode, country);
+  const city = data.city || "Your Location";
+  const name = stateAbbr && stateAbbr !== city ? `${city}, ${stateAbbr}` : city;
   return {
-    name: stateAbbr ? `${city}, ${stateAbbr}` : city,
-    lat: avgLat,
-    lon: avgLon,
-    country
+    name,
+    lat: data.lat,
+    lon: data.lon,
+    country,
+    timezone: data.timezone || ""
   };
 }
 
+// Same-origin geocoding via /api/geocode (KV US Census ZIPs + state-aware Open-Meteo search).
 export async function searchLocations(query, signal) {
   const trimmed = (query || "").trim();
   if (trimmed.length < 2) return [];
 
-  if (/^\d{5}$/.test(trimmed)) {
-    try {
-      const zipRes = await fetchWithTimeout(`https://api.zippopotam.us/us/${trimmed}`, 4000, signal);
-      if (zipRes.ok) {
-        const zipData = await zipRes.json();
-        return (zipData.places || []).map((place) => {
-          const state = place["state abbreviation"] || US_STATES[place.state] || place.state || "";
-          const name = state ? `${place["place name"]}, ${state}` : place["place name"];
-          return {
-            name,
-            subtitle: `ZIP ${trimmed} · United States`,
-            lat: Number.parseFloat(place.latitude),
-            lon: Number.parseFloat(place.longitude),
-            country: "US"
-          };
-        }).filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
-      }
-    } catch (err) {
-      if (err.name === "AbortError") throw err;
+  try {
+    const res = await fetchWithTimeout(`/api/geocode?q=${encodeURIComponent(trimmed)}`, 4500, signal);
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.results)) return data.results;
     }
+  } catch (err) {
+    if (err.name === "AbortError") throw err;
   }
 
+  // Fallback for standalone local static testing without Worker
   const omUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=6&language=en&format=json`;
-  const res = await fetchWithTimeout(omUrl, 4000, signal);
+  const res = await fetchWithTimeout(omUrl, 4500, signal);
   if (!res.ok) throw new Error(`Geocoding failed: ${res.status}`);
   const data = await res.json();
   return (data.results || []).map((item) => {
@@ -403,11 +216,13 @@ export function getCurrentTimeInTimezone(timeZone) {
 }
 
 export function buildOutlookSubscribeUrl(httpsFeedUrl, calendarName) {
-  const qs = new URLSearchParams({
-    url: httpsFeedUrl,
-    name: calendarName
-  });
+  const qs = new URLSearchParams({ url: httpsFeedUrl, name: calendarName });
   return `https://outlook.live.com/calendar/0/addfromweb?${qs.toString()}`;
+}
+
+export function buildOutlook365SubscribeUrl(httpsFeedUrl, calendarName) {
+  const qs = new URLSearchParams({ url: httpsFeedUrl, name: calendarName });
+  return `https://outlook.office.com/calendar/0/addfromweb?${qs.toString()}`;
 }
 
 export function buildClientWeatherModel(forecastData, options = {}) {
@@ -425,15 +240,11 @@ export function buildClientTideModel(predictions, options = {}) {
   });
 }
 
-// Bounded caches + localStorage SWR + single-metric fetch so °F <-> °C and reloads run in <1 ms.
-const MAX_CLIENT_CACHE = 32;
-const WEATHER_LS_KEY = "sunblock_weather_swr_v1";
-const rawWeatherCache = new Map();
-const rawAqiCache = new Map();
-const rawNwsCache = new Map();
-const weatherInFlight = new Map();
-const aqiInFlight = new Map();
-const nwsInFlight = new Map();
+// Bounded memory cache + compact localStorage SWR for instant <1 ms toggle & unit switches.
+const MAX_CLIENT_CACHE = 24;
+const WEATHER_LS_KEY = "sunblock_weather_swr_v2";
+const rawBundleCache = new Map();
+const previewInFlight = new Map();
 
 function setBoundedCache(map, key, value) {
   if (map.has(key)) map.delete(key);
@@ -444,26 +255,25 @@ function setBoundedCache(map, key, value) {
 export function getCachedWeatherPreview(params) {
   const { lat, lon, units, minUV = 3, includeAqi = false, includeAlerts = true, includeNow = true, includePrecip = true, includeWind = false, includeSun = false } = params;
   const gridKey = `${lat.toFixed(1)},${lon.toFixed(1)}`;
-  const mem = rawWeatherCache.get(gridKey);
-  let metricData = mem && mem.hardExpiresAt > Date.now() ? mem.data : null;
-  if (!metricData) {
+  let entry = rawBundleCache.get(gridKey);
+  if (!entry || entry.hardExpiresAt <= Date.now()) {
     const saved = loadSavedState(WEATHER_LS_KEY);
-    if (saved && saved.key === gridKey && saved.hardExpiresAt > Date.now() && saved.data?.hourly) {
-      metricData = saved.data;
-      setBoundedCache(rawWeatherCache, gridKey, saved);
+    if (saved && saved.key === gridKey && saved.hardExpiresAt > Date.now() && saved.forecast?.hourly) {
+      entry = saved;
+      setBoundedCache(rawBundleCache, gridKey, saved);
+    } else {
+      entry = null;
     }
   }
-  if (!metricData) return null;
-  const forecastData = units === "C" ? metricData : convertMetricForecastToImperial(metricData);
-  const aqiData = includeAqi ? (rawAqiCache.get(gridKey)?.data || null) : null;
-  const alertsData = includeAlerts ? (rawNwsCache.get(gridKey)?.data || null) : null;
+  if (!entry?.forecast) return null;
+  const forecastData = units === "C" ? entry.forecast : convertMetricForecastToImperial(entry.forecast);
   return buildClientWeatherModel(forecastData, {
     latitude: lat,
     longitude: lon,
     minUV,
     includeAqi,
-    aqiData,
-    alertsData,
+    aqiData: includeAqi ? (entry.aqi || null) : null,
+    alertsData: includeAlerts ? (entry.alerts || null) : null,
     includeNow,
     includePrecip,
     includeWind,
@@ -486,149 +296,120 @@ export async function fetchWeatherPreview(params, signal) {
     includeSun = false
   } = params;
 
-  const gridLat = lat.toFixed(1);
-  const gridLon = lon.toFixed(1);
-  const gridKey = `${gridLat},${gridLon}`;
+  const gridKey = `${lat.toFixed(1)},${lon.toFixed(1)}`;
+  const cached = rawBundleCache.get(gridKey);
+  const needsAqiFetch = includeAqi && !cached?.aqi;
+  if (cached && cached.expiresAt > Date.now() && !needsAqiFetch) {
+    const forecastData = units === "C" ? cached.forecast : convertMetricForecastToImperial(cached.forecast);
+    return {
+      model: buildClientWeatherModel(forecastData, {
+        latitude: lat,
+        longitude: lon,
+        minUV,
+        includeAqi,
+        aqiData: includeAqi ? (cached.aqi || null) : null,
+        alertsData: includeAlerts ? (cached.alerts || null) : null,
+        includeNow,
+        includePrecip,
+        includeWind,
+        includeSun,
+        maxDays: 14
+      }),
+      source: cached.source || "cache",
+      stale: Boolean(cached.stale)
+    };
+  }
 
-  const getWeather = async () => {
-    const cached = rawWeatherCache.get(gridKey);
-    if (cached && cached.expiresAt > Date.now()) return { data: cached.data, source: "cache" };
-    let pending = weatherInFlight.get(gridKey);
-    if (!pending) {
-      const omUrl = `https://api.open-meteo.com/v1/forecast?latitude=${gridLat}&longitude=${gridLon}&forecast_days=14&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_gusts_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m&daily=sunrise,sunset,precipitation_sum,precipitation_probability_max&wind_speed_unit=kmh&precipitation_unit=mm&timezone=auto`;
-      pending = fetchWithTimeout(omUrl, 6500)
-        .then((res) => {
-          if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
-          return res.json();
-        })
-        .then((data) => {
-          const entry = { key: gridKey, data, expiresAt: Date.now() + 15 * 60 * 1000, hardExpiresAt: Date.now() + 6 * 60 * 60 * 1000 };
-          setBoundedCache(rawWeatherCache, gridKey, entry);
-          saveState(WEATHER_LS_KEY, entry);
-          return data;
-        })
-        .finally(() => weatherInFlight.delete(gridKey));
-      weatherInFlight.set(gridKey, pending);
-    }
-    const data = await pending;
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    return { data, source: "open-meteo" };
+  const reqKey = `${gridKey}|${includeAqi ? 1 : 0}|${includeAlerts ? 1 : 0}`;
+  let pending = previewInFlight.get(reqKey);
+  if (!pending) {
+    const apiUrl = `/api/preview?lat=${lat.toFixed(2)}&lon=${lon.toFixed(2)}&aqi=${includeAqi ? 1 : 0}&alerts=${includeAlerts ? 1 : 0}`;
+    pending = fetchWithTimeout(apiUrl, 7500)
+      .then((res) => {
+        if (!res.ok) throw new Error(`Preview API HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((bundle) => {
+        if (!bundle?.forecast?.hourly) throw new Error("Invalid preview bundle");
+        const entry = {
+          key: gridKey,
+          forecast: bundle.forecast,
+          aqi: bundle.aqi || cached?.aqi || null,
+          alerts: bundle.alerts || null,
+          source: bundle.source || "open-meteo",
+          stale: Boolean(bundle.stale),
+          expiresAt: Date.now() + 15 * 60 * 1000,
+          hardExpiresAt: Date.now() + 6 * 60 * 60 * 1000
+        };
+        setBoundedCache(rawBundleCache, gridKey, entry);
+        saveState(WEATHER_LS_KEY, entry);
+        return entry;
+      })
+      .finally(() => previewInFlight.delete(reqKey));
+    previewInFlight.set(reqKey, pending);
+  }
+
+  const entry = await pending;
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  const forecastData = units === "C" ? entry.forecast : convertMetricForecastToImperial(entry.forecast);
+  return {
+    model: buildClientWeatherModel(forecastData, {
+      latitude: lat,
+      longitude: lon,
+      minUV,
+      includeAqi,
+      aqiData: includeAqi ? (entry.aqi || null) : null,
+      alertsData: includeAlerts ? (entry.alerts || null) : null,
+      includeNow,
+      includePrecip,
+      includeWind,
+      includeSun,
+      maxDays: 14
+    }),
+    source: entry.source,
+    stale: entry.stale
   };
-
-  const getAqi = async () => {
-    if (!includeAqi) return null;
-    const cached = rawAqiCache.get(gridKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.data;
-    let pending = aqiInFlight.get(gridKey);
-    if (!pending) {
-      const aqiUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${gridLat}&longitude=${gridLon}&forecast_days=7&hourly=us_aqi,pm2_5&timezone=auto`;
-      pending = fetchWithTimeout(aqiUrl, 5000)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data) setBoundedCache(rawAqiCache, gridKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
-          return data;
-        })
-        .catch(() => null)
-        .finally(() => aqiInFlight.delete(gridKey));
-      aqiInFlight.set(gridKey, pending);
-    }
-    const data = await pending;
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    return data;
-  };
-
-  const getNwsAlerts = async () => {
-    if (!includeAlerts || !isUsCoordinates(lat, lon)) return null;
-    const cached = rawNwsCache.get(gridKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.data;
-    let pending = nwsInFlight.get(gridKey);
-    if (!pending) {
-      const nwsUrl = `https://api.weather.gov/alerts/active?point=${gridLat},${gridLon}`;
-      pending = fetchWithTimeout(nwsUrl, 3000)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data) setBoundedCache(rawNwsCache, gridKey, { data, expiresAt: Date.now() + 15 * 60 * 1000 });
-          return data;
-        })
-        .catch(() => null)
-        .finally(() => nwsInFlight.delete(gridKey));
-      nwsInFlight.set(gridKey, pending);
-    }
-    const data = await pending;
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    return data;
-  };
-
-  const [{ data: metricData, source }, aqiData, alertsData] = await Promise.all([getWeather(), getAqi(), getNwsAlerts()]);
-  const forecastData = units === "C" ? metricData : convertMetricForecastToImperial(metricData);
-
-  const model = buildClientWeatherModel(forecastData, {
-    latitude: lat,
-    longitude: lon,
-    minUV,
-    includeAqi,
-    aqiData,
-    alertsData,
-    includeNow,
-    includePrecip,
-    includeWind,
-    includeSun,
-    maxDays: 14
-  });
-  return { model, source };
 }
 
-// NOAA Tide Stations & Predictions helpers (compact 7-day localStorage cache).
-const STATIONS_LS_KEY = "sunblock_noaa_stations_v2";
-const STATIONS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// Edge-cached compacted NOAA stations (~55 KB Brotli vs 2.04 MB raw NOAA dump; zero localStorage bloat).
 let noaaStationsCache = null;
 let noaaStationsPromise = null;
 
 function hydrateCompactStations(tuples) {
-  return tuples.map(([id, name, state, lat, lon, tzCorr]) => ({
-    id,
-    name,
-    state,
-    lat,
-    lon,
-    tz: noaaStationToTimeZone(state, tzCorr)
-  }));
+  const out = [];
+  for (const row of tuples || []) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const [id, name, state, lat, lon, tzCorr] = row;
+    if (typeof id !== "string" || typeof name !== "string" || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    out.push({
+      id,
+      name,
+      state: typeof state === "string" ? state : "",
+      lat,
+      lon,
+      tz: noaaStationToTimeZone(state, tzCorr)
+    });
+  }
+  return out;
 }
 
 export async function fetchNoaaTideStations() {
   if (noaaStationsCache) return noaaStationsCache;
 
-  const saved = loadSavedState(STATIONS_LS_KEY);
-  if (saved && saved.expiresAt > Date.now() && Array.isArray(saved.t) && saved.t.length > 100) {
-    noaaStationsCache = hydrateCompactStations(saved.t);
-    return noaaStationsCache;
-  }
+  // Clean up legacy 250 KB station blob from localStorage if present
+  try { localStorage.removeItem("sunblock_noaa_stations_v2"); } catch { /* ignore */ }
 
   if (!noaaStationsPromise) {
-    noaaStationsPromise = fetchWithTimeout(
-      "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json?type=tidepredictions",
-      10000
-    )
+    noaaStationsPromise = fetchWithTimeout("/api/stations.json", 8000)
       .then((res) => {
-        if (!res.ok) throw new Error(`NOAA stations HTTP ${res.status}`);
+        if (!res.ok) throw new Error(`Stations API HTTP ${res.status}`);
         return res.json();
       })
-      .then((data) => {
-        const tuples = [];
-        for (const s of data.stations || []) {
-          const id = String(s.id || "").trim();
-          const name = String(s.name || "").trim();
-          const state = String(s.state || "").trim();
-          const lat = Number.parseFloat(s.lat);
-          const lon = Number.parseFloat(s.lng);
-          const tzCorr = Number.isFinite(Number(s.timezonecorr)) ? Number(s.timezonecorr) : -5;
-          if (id && name && Number.isFinite(lat) && Number.isFinite(lon)) {
-            tuples.push([id, name, state, Number(lat.toFixed(4)), Number(lon.toFixed(4)), tzCorr]);
-          }
-        }
-        saveState(STATIONS_LS_KEY, { expiresAt: Date.now() + STATIONS_TTL_MS, t: tuples });
-        noaaStationsCache = hydrateCompactStations(tuples);
-        return noaaStationsCache;
+      .then((tuples) => {
+        const list = hydrateCompactStations(tuples);
+        if (list.length < 100) throw new Error("Incomplete station list");
+        noaaStationsCache = list;
+        return list;
       })
       .catch((err) => {
         noaaStationsPromise = null;
@@ -673,26 +454,35 @@ export function searchTideStations(stations, query, limit = 8) {
   return scored.slice(0, limit).map((item) => item.station);
 }
 
-const TIDE_LS_KEY = "sunblock_tide_swr_v1";
+const TIDE_LS_KEY = "sunblock_tide_swr_v2";
 const rawTideCache = new Map();
 const tideInFlight = new Map();
 
 export function getCachedTidePreview(params) {
   const { stationId, stationName, timezone = "America/New_York", units = "english", includeNow = true, mode = "all" } = params;
-  const noaaUnits = units === "metric" ? "metric" : "english";
-  const unitLabel = noaaUnits === "metric" ? "m" : "ft";
-  const rawKey = `${stationId},${noaaUnits}`;
-  const mem = rawTideCache.get(rawKey);
-  let preds = mem && mem.hardExpiresAt > Date.now() ? mem.predictions : null;
-  if (!preds) {
+  const unitLabel = units === "metric" ? "m" : "ft";
+  let entry = rawTideCache.get(stationId);
+  if (!entry || entry.hardExpiresAt <= Date.now()) {
     const saved = loadSavedState(TIDE_LS_KEY);
-    if (saved && saved.key === rawKey && saved.hardExpiresAt > Date.now() && Array.isArray(saved.predictions)) {
-      preds = saved.predictions;
-      setBoundedCache(rawTideCache, rawKey, saved);
+    if (saved && saved.stationId === stationId && saved.hardExpiresAt > Date.now() && Array.isArray(saved.predictions)) {
+      entry = saved;
+      setBoundedCache(rawTideCache, stationId, saved);
+    } else {
+      entry = null;
     }
   }
-  if (!preds) return null;
-  return buildClientTideModel(preds, { stationId, stationName, timezone, unitLabel, includeNow, mode, maxDays: 14 });
+  if (!entry?.predictions) return null;
+  return buildClientTideModel(entry.predictions, {
+    stationId,
+    stationName,
+    timezone,
+    unitLabel,
+    sourceUnits: entry.sourceUnits || "metric",
+    isGmt: entry.isGmt !== false,
+    includeNow,
+    mode,
+    maxDays: 14
+  });
 }
 
 export async function fetchTidePreview(params, signal) {
@@ -705,10 +495,8 @@ export async function fetchTidePreview(params, signal) {
     mode = "all"
   } = params;
 
-  const noaaUnits = units === "metric" ? "metric" : "english";
-  const unitLabel = noaaUnits === "metric" ? "m" : "ft";
-  const rawKey = `${stationId},${noaaUnits}`;
-  const cached = rawTideCache.get(rawKey);
+  const unitLabel = units === "metric" ? "m" : "ft";
+  const cached = rawTideCache.get(stationId);
   if (cached && cached.expiresAt > Date.now()) {
     return {
       model: buildClientTideModel(cached.predictions, {
@@ -716,50 +504,80 @@ export async function fetchTidePreview(params, signal) {
         stationName,
         timezone,
         unitLabel,
+        sourceUnits: cached.sourceUnits || "metric",
+        isGmt: cached.isGmt !== false,
         includeNow,
         mode,
         maxDays: 14
       }),
-      source: "cache"
+      source: "cache",
+      stale: Boolean(cached.stale)
     };
   }
 
-  let pending = tideInFlight.get(rawKey);
+  let pending = tideInFlight.get(stationId);
   if (!pending) {
-    const tzToday = getCurrentTimeInTimezone(timezone).dateKey;
-    const beginDate = addDaysToDateKey(tzToday, -1).replace(/-/g, "");
-    const endDate = addDaysToDateKey(tzToday, 15).replace(/-/g, "");
-    const url = `https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&begin_date=${beginDate}&end_date=${endDate}&datum=MLLW&station=${encodeURIComponent(stationId)}&time_zone=lst_ldt&units=${noaaUnits}&interval=hilo&application=Sunblock.app&format=json`;
-    pending = fetchWithTimeout(url, 7000)
+    pending = fetchWithTimeout(`/api/tide?id=${encodeURIComponent(stationId)}`, 7500)
       .then((res) => {
-        if (!res.ok) throw new Error(`NOAA tide HTTP ${res.status}`);
+        if (!res.ok) throw new Error(`Tide API HTTP ${res.status}`);
         return res.json();
       })
       .then((data) => {
-        if (data.error) throw new Error(data.error.message || "NOAA station error");
-        if (!Array.isArray(data.predictions)) throw new Error("Unexpected NOAA response");
-        const entry = { key: rawKey, predictions: data.predictions, expiresAt: Date.now() + 30 * 60 * 1000, hardExpiresAt: Date.now() + 12 * 60 * 60 * 1000 };
-        setBoundedCache(rawTideCache, rawKey, entry);
+        if (!Array.isArray(data.predictions)) throw new Error("Unexpected tide response");
+        const entry = {
+          stationId,
+          predictions: data.predictions,
+          isGmt: data.isGmt !== false,
+          sourceUnits: data.sourceUnits || "metric",
+          stale: Boolean(data.stale),
+          expiresAt: Date.now() + 30 * 60 * 1000,
+          hardExpiresAt: Date.now() + 12 * 60 * 60 * 1000
+        };
+        setBoundedCache(rawTideCache, stationId, entry);
         saveState(TIDE_LS_KEY, entry);
-        return data.predictions;
+        return entry;
       })
-      .finally(() => tideInFlight.delete(rawKey));
-    tideInFlight.set(rawKey, pending);
+      .finally(() => tideInFlight.delete(stationId));
+    tideInFlight.set(stationId, pending);
   }
 
-  const predictions = await pending;
+  const entry = await pending;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  return {
+    model: buildClientTideModel(entry.predictions, {
+      stationId,
+      stationName,
+      timezone,
+      unitLabel,
+      sourceUnits: entry.sourceUnits || "metric",
+      isGmt: entry.isGmt !== false,
+      includeNow,
+      mode,
+      maxDays: 14
+    }),
+    source: "noaa",
+    stale: entry.stale
+  };
+}
 
-  const model = buildClientTideModel(predictions, {
-    stationId,
-    stationName,
-    timezone,
-    unitLabel,
-    includeNow,
-    mode,
-    maxDays: 14
-  });
-  return { model, source: "noaa" };
+export async function copyTextToClipboard(text, fallbackInput = null) {
+  if (!text) return false;
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      if (fallbackInput && fallbackInput.matches("input, textarea")) {
+        fallbackInput.focus();
+        fallbackInput.select();
+        fallbackInput.setSelectionRange(0, 99999);
+        if (document.execCommand("copy")) return true;
+      }
+    } catch {
+      // Fall through
+    }
+    return false;
+  }
 }
 
 export function wireCopyButtons() {
@@ -790,24 +608,8 @@ export function wireCopyButtons() {
   async function copy(button, target) {
     const text = target.matches("input, textarea") ? target.value : target.innerText.trim();
     if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      report(button, true);
-    } catch {
-      try {
-        if (target.matches("input, textarea")) {
-          target.focus();
-          target.select();
-          if (document.execCommand("copy")) {
-            report(button, true);
-            return;
-          }
-        }
-      } catch {
-        // Fall through to report failure
-      }
-      report(button, false);
-    }
+    const ok = await copyTextToClipboard(text, target);
+    report(button, ok);
   }
 
   document.addEventListener("command", (event) => {
@@ -832,6 +634,7 @@ export function loadSavedState(key) {
     const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : null;
   } catch {
+    try { localStorage.removeItem(key); } catch { /* ignore */ }
     return null;
   }
 }
@@ -840,6 +643,15 @@ export function saveState(key, value) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Storage quota or private mode
+    // Evict large SWR caches if storage quota is tight so small user prefs still persist
+    try {
+      localStorage.removeItem(WEATHER_LS_KEY);
+      localStorage.removeItem(TIDE_LS_KEY);
+      localStorage.removeItem("sunblock_weather_swr_v1");
+      localStorage.removeItem("sunblock_tide_swr_v1");
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // Private mode or storage disabled
+    }
   }
 }

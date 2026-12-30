@@ -5,55 +5,57 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <title>Sunblock — Terms, Privacy, and Attribution</title>
-  <meta name="description" content="Terms of use, privacy details, safety disclaimer, and open data attributions for Sunblock.">
+  <meta name="theme-color" content="#fbfbf9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141416" media="(prefers-color-scheme: dark)">
+  <title>Sunblock — Terms &amp; Attribution</title>
+  <meta name="description" content="Terms of use, privacy summary, and weather and tide data attributions for Sunblock.">
+  <link rel="canonical" href="https://sunblock.app/legal.html">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
   <link rel="stylesheet" href="./sunblock.css">
 </head>
 
 <body>
   <main class="centered legal-page">
     <header class="site-header">
-      <h1><a href="/" class="legal-home-link">Sunblock ☀️</a></h1>
-      <p class="station-subline">Terms, privacy, and data attribution</p>
+      <h1><a class="legal-home-link" href="/">Sunblock</a></h1>
     </header>
 
     <article class="legal-card">
       <section>
-        <h2>Safety Disclaimer</h2>
-        <p>Sunblock calendar feeds are provided as-is for general planning only. Forecasts, air quality readings, UV estimates, and tide predictions may be delayed, unavailable, or inaccurate.</p>
+        <h2>Informational Use Only</h2>
+        <p>Sunblock provides automated weather and tide calendar feeds on an &ldquo;as is&rdquo; basis without warranties of accuracy, completeness, or uptime.</p>
         <p>Do not rely on Sunblock for life-safety, severe weather warnings, aviation, or marine navigation. Consult official government advisories from NOAA, the National Weather Service, or your local meteorological authority for critical decisions.</p>
       </section>
 
       <section>
-        <h2>Terms of Use</h2>
-        <p>Sunblock is provided without warranty of any kind. Feeds may be rate-limited, cached, modified, or discontinued without notice. Automated scraping or high-frequency polling faster than once per 15 minutes per URL is not permitted.</p>
+        <h2>Data Sources</h2>
+        <ul>
+          <li>Weather forecasts and air quality data by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo.com</a>, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.</li>
+          <li>US severe weather watches, warnings, and fallback hourly forecasts from <a href="https://www.weather.gov/" target="_blank" rel="noopener noreferrer">NOAA National Weather Service</a> (public domain).</li>
+          <li>Harmonic tide predictions by <a href="https://tidesandcurrents.noaa.gov/" target="_blank" rel="noopener noreferrer">NOAA CO-OPS</a> (public domain; not for navigation).</li>
+          <li>US ZIP code centroids from the <a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html" target="_blank" rel="noopener noreferrer">US Census Bureau Gazetteer</a> (public domain).</li>
+        </ul>
       </section>
 
       <section>
         <h2>Privacy</h2>
-        <p>Sunblock requires no account and stores no personal profiles on its servers. Your selected location and display toggles stay in your browser's local storage.</p>
-        <p>When you open the site for the first time without a saved city, your browser queries third-party IP geolocation providers to approximate your city. Clicking the GPS button uses your browser's geolocation prompt and sends rounded coordinates for reverse geocoding. Calendar subscriptions transmit only the query parameters inside your subscribed URL. Aggregate page telemetry uses cookieless Google Analytics Consent Mode.</p>
+        <p>Sunblock requires no account and stores no personal data on its servers. Your chosen city, harbor, and calendar preferences are saved locally in your browser via <code>localStorage</code> and encoded directly in your calendar subscription URL.</p>
+        <p>Approximate initial location uses Cloudflare edge headers without sharing your IP address with third-party geolocation trackers. Request query strings are redacted from server logs. Optional GPS lookup runs only when you click the location button. Basic page traffic uses Google Analytics in cookieless Consent Mode (storage denied).</p>
       </section>
 
       <section>
-        <h2>Data Attribution</h2>
-        <ul>
-          <li>Weather and air quality data by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo.com</a>, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> (combining national weather models including NOAA, ECMWF, and DWD).</li>
-          <li>US severe weather watches and warnings from <a href="https://www.weather.gov/" target="_blank" rel="noopener noreferrer">NOAA National Weather Service</a> (public domain).</li>
-          <li>Tide predictions and station metadata from <a href="https://tidesandcurrents.noaa.gov/" target="_blank" rel="noopener noreferrer">NOAA CO-OPS</a> (public domain).</li>
-          <li>Fallback place lookup data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> (<a href="https://opendatacommons.org/licenses/odbl/" target="_blank" rel="noopener noreferrer">ODbL</a>).</li>
-        </ul>
+        <h2>Contact</h2>
+        <p>Questions or issues: <a href="https://cwmoriarty.com">cwmoriarty.com</a>.</p>
+        <p class="legal-back"><a href="/">← Back to Sunblock</a></p>
       </section>
-
-      <p class="legal-back"><a href="/">Back to Sunblock</a></p>
     </article>
   </main>
 
   <footer class="libleft">
     <div class="libleft-brand">👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
-    <a class="libleft-updated" href="https://github.com/cwmoriarty/sunblock/commit/2c0d7b84b829f4d19deea54fe3d08ced9fb46aa0" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-28 21:12</span></a>
+    <a class="libleft-updated" href="https://github.com/cwmoriarty/sunblock/commit/2c0d7b8" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-28 21:12</span></a>
   </footer>
 </body>
 
