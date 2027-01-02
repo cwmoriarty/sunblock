@@ -272,8 +272,9 @@ export async function fetchWeatherPreview(params, signal) {
 
   const gridKey = `${lat.toFixed(1)},${lon.toFixed(1)}`;
   const cached = rawBundleCache.get(gridKey);
-  const needsAqiFetch = includeAqi && !cached?.aqi;
-  if (cached && cached.expiresAt > Date.now() && !needsAqiFetch) {
+  const cacheFresh = Boolean(cached && cached.expiresAt > Date.now());
+  const needsAqiFetch = includeAqi && !cached?.aqiFetched;
+  if (cacheFresh && !needsAqiFetch) {
     const forecastData = units === "C" ? cached.forecast : convertMetricForecastToImperial(cached.forecast);
     return {
       model: buildClientWeatherModel(forecastData, {
@@ -310,6 +311,7 @@ export async function fetchWeatherPreview(params, signal) {
           key: gridKey,
           forecast: bundle.forecast,
           aqi: bundle.aqi || cached?.aqi || null,
+          aqiFetched: Boolean(includeAqi || (cacheFresh && cached?.aqiFetched)),
           aqiAvailable: Boolean(bundle.aqiAvailable),
           alerts: bundle.alerts || null,
           source: bundle.source || "met-no",

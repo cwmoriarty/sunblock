@@ -10,6 +10,13 @@ import {
 } from "./public/sunblock-engine.js";
 
 const utf8Encoder = new TextEncoder();
+
+export function parseFiniteNumber(value) {
+  if (value === null || value === undefined || typeof value === "boolean") return NaN;
+  if (typeof value === "string" && value.trim() === "") return NaN;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : NaN;
+}
 const graphemeSegmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
   ? new Intl.Segmenter("en", { granularity: "grapheme" })
   : null;
@@ -352,7 +359,7 @@ export function normalizeNwsHourlyForecast(periods, timeZone = "America/New_York
     const parsedMs = Date.parse(p.startTime);
     const localIso = p.startTime.slice(0, 16);
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(localIso)) continue;
-    const rawTemp = Number(p.temperature);
+    const rawTemp = parseFiniteNumber(p.temperature);
     const tempC = Number.isFinite(rawTemp)
       ? (String(p.temperatureUnit || "F").toUpperCase() === "C" ? rawTemp : ((rawTemp - 32) * 5) / 9)
       : NaN;
@@ -511,17 +518,18 @@ export function normalizeMetNoForecast(metData, lat, lon, timeZone = "UTC", nowD
     const utcMs = Date.parse(item?.time);
     if (!Number.isFinite(utcMs)) continue;
     const inst = item.data?.instant?.details || {};
-    const tempC = Number(inst.air_temperature);
+    const tempC = parseFiniteNumber(inst.air_temperature);
     if (!Number.isFinite(tempC)) continue;
 
     const windMs = Number(inst.wind_speed ?? 0);
     const windKmh = Number.isFinite(windMs) ? windMs * 3.6 : 0;
     const gustMs = Number(inst.wind_speed_of_gust);
     const gustKmh = Number.isFinite(gustMs) ? gustMs * 3.6 : windKmh;
-    const dirDeg = Number.isFinite(Number(inst.wind_from_direction)) ? Number(inst.wind_from_direction) : NaN;
-    const rh = Number(inst.relative_humidity);
-    const appC = Number.isFinite(Number(inst.apparent_air_temperature))
-      ? Number(inst.apparent_air_temperature)
+    const dirDeg = parseFiniteNumber(inst.wind_from_direction);
+    const rh = parseFiniteNumber(inst.relative_humidity);
+    const rawAppC = parseFiniteNumber(inst.apparent_air_temperature);
+    const appC = Number.isFinite(rawAppC)
+      ? rawAppC
       : estimateApparentTempC(tempC, windKmh, rh);
 
     const cloudFrac = Math.max(0, Math.min(1, Number(inst.cloud_area_fraction ?? 0) / 100));
@@ -661,8 +669,10 @@ export function normalizeWeatherApiForecast(data, lat, lon, nowDate = new Date()
       if (!Number.isFinite(utcMs) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(localIso)) continue;
       times.push(localIso);
       utcMsArr.push(utcMs);
-      temps.push(Number(h.temp_c));
-      appTemps.push(Number.isFinite(Number(h.feelslike_c)) ? Number(h.feelslike_c) : Number(h.temp_c));
+      const hTempC = parseFiniteNumber(h.temp_c);
+      const hFeelsC = parseFiniteNumber(h.feelslike_c);
+      temps.push(hTempC);
+      appTemps.push(Number.isFinite(hFeelsC) ? hFeelsC : hTempC);
       pProbs.push(Math.max(Number(h.chance_of_rain ?? 0) || 0, Number(h.chance_of_snow ?? 0) || 0));
       pAmts.push(Math.max(0, Number(h.precip_mm ?? 0) || 0));
       isDays.push(h.is_day ? 1 : 0);
@@ -670,19 +680,21 @@ export function normalizeWeatherApiForecast(data, lat, lon, nowDate = new Date()
       codes.push(weatherApiCodeToWmo(h.condition?.code));
       winds.push(Math.max(0, Number(h.wind_kph ?? 0) || 0));
       gusts.push(Math.max(0, Number(h.gust_kph ?? h.wind_kph ?? 0) || 0));
-      dirs.push(Number.isFinite(Number(h.wind_degree)) ? Number(h.wind_degree) : NaN);
+      dirs.push(parseFiniteNumber(h.wind_degree));
     }
   }
 
   const solarByDay = dailyTime.map((dKey) => computeSolarTimes(lat, lon, dKey, tz));
   const curIdx = selectCurrentHourIndex(utcMsArr, nowDate);
   const cur = data?.current;
-  const current = cur && Number.isFinite(Number(cur.temp_c))
+  const curTempC = parseFiniteNumber(cur?.temp_c);
+  const curFeelsC = parseFiniteNumber(cur?.feelslike_c);
+  const current = cur && Number.isFinite(curTempC)
     ? {
         time: formatNowInTimezone(tz, Number.isFinite(Number(cur.last_updated_epoch)) ? new Date(Number(cur.last_updated_epoch) * 1000) : nowDate),
         utc_ms: Number.isFinite(Number(cur.last_updated_epoch)) ? Number(cur.last_updated_epoch) * 1000 : nowDate.getTime(),
-        temperature_2m: Number(cur.temp_c),
-        apparent_temperature: Number.isFinite(Number(cur.feelslike_c)) ? Number(cur.feelslike_c) : Number(cur.temp_c),
+        temperature_2m: curTempC,
+        apparent_temperature: Number.isFinite(curFeelsC) ? curFeelsC : curTempC,
         is_day: cur.is_day ? 1 : 0,
         weather_code: weatherApiCodeToWmo(cur.condition?.code),
         wind_speed_10m: Math.max(0, Number(cur.wind_kph ?? 0) || 0),
@@ -774,15 +786,16 @@ export function normalizeOpenWeatherForecast(data, lat, lon, timeZone = "UTC", n
 
   for (const item of list) {
     const utcMs = Number(item?.dt) * 1000;
-    const tempC = Number(item?.main?.temp);
+    const tempC = parseFiniteNumber(item?.main?.temp);
     if (!Number.isFinite(utcMs) || !Number.isFinite(tempC)) continue;
     const localIso = formatNowInTimezone(tz, new Date(utcMs));
-    const appC = Number.isFinite(Number(item.main.feels_like)) ? Number(item.main.feels_like) : tempC;
+    const rawAppC = parseFiniteNumber(item.main.feels_like);
+    const appC = Number.isFinite(rawAppC) ? rawAppC : tempC;
     const prob = Math.round(Math.max(0, Math.min(1, Number(item.pop ?? 0) || 0)) * 100);
     const pAmt = Math.max(0, (Number(item.rain?.["3h"] ?? 0) || 0) + (Number(item.snow?.["3h"] ?? 0) || 0));
     const windKmh = Math.max(0, (Number(item.wind?.speed ?? 0) || 0) * 3.6);
     const gustKmh = Math.max(windKmh, (Number(item.wind?.gust ?? 0) || 0) * 3.6);
-    const dirDeg = Number.isFinite(Number(item.wind?.deg)) ? Number(item.wind.deg) : NaN;
+    const dirDeg = parseFiniteNumber(item.wind?.deg);
     const code = owmIdToWmo(item.weather?.[0]?.id);
     const dayFlag = isDayAtUtc(lat, lon, utcMs);
 
@@ -861,7 +874,8 @@ export function normalizeOpenWeatherForecast(data, lat, lon, timeZone = "UTC", n
 
 // Official 2024 US EPA PM2.5 (µg/m³) -> US AQI linear breakpoint conversion.
 export function pm25ToUsAqi(pm25) {
-  const c = Math.floor(Number(pm25) * 10) / 10;
+  const num = parseFiniteNumber(pm25);
+  const c = Math.floor(num * 10) / 10;
   if (!Number.isFinite(c) || c < 0) return null;
   const bp = [
     [0.0, 9.0, 0, 50],
@@ -885,7 +899,7 @@ export function normalizeAirNowForecast(rows, forecastTimes = []) {
   const byDate = new Map();
   for (const r of list) {
     const dk = String(r?.DateForecast || r?.DateObserved || "").trim().slice(0, 10);
-    const aqi = Number(r?.AQI);
+    const aqi = parseFiniteNumber(r?.AQI);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dk) || !Number.isFinite(aqi) || aqi < 0) continue;
     if (!byDate.has(dk) || aqi > byDate.get(dk)) byDate.set(dk, aqi);
   }

@@ -31,6 +31,7 @@ import {
   normalizeNwsHourlyForecast,
   normalizeOpenWeatherForecast,
   normalizeWeatherApiForecast,
+  parseFiniteNumber,
   pm25ToUsAqi
 } from "./server-ics.js";
 
@@ -500,7 +501,7 @@ async function fetchCommercialAqi(gridLat, gridLon, exactLat, exactLon, isUs, fo
           const pm25Sensor = (loc.sensors || []).find((s) => s.parameter?.name === "pm25" || s.parameter?.id === 2);
           const latest = await fetchJsonWithTimeout(`https://api.openaq.org/v3/locations/${loc.id}/latest`, { headers }, FETCH_TIMEOUT_MS);
           const reading = (latest?.results || []).find((r) => !pm25Sensor || r.sensorsId === pm25Sensor.id);
-          const val = Number(reading?.value);
+          const val = parseFiniteNumber(reading?.value);
           return Number.isFinite(val) && val >= 0 ? { pm25: val } : null;
         },
         { useKv: false, shouldCache: (v) => v !== null, negativeCacheSec: AQI_TTL_SEC }
@@ -535,7 +536,7 @@ async function fetchCommercialAqi(gridLat, gridLon, exactLat, exactLon, isUs, fo
         async () => {
           const url = `https://api.weatherapi.com/v1/current.json?key=${encodeURIComponent(env.WEATHERAPI_KEY)}&q=${gridLat},${gridLon}&aqi=yes`;
           const data = await fetchJsonWithTimeout(url, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS);
-          const pm25 = Number(data?.current?.air_quality?.pm2_5);
+          const pm25 = parseFiniteNumber(data?.current?.air_quality?.pm2_5);
           return Number.isFinite(pm25) && pm25 >= 0 ? { pm25 } : null;
         },
         { useKv: false, shouldCache: (v) => v !== null }
@@ -1020,7 +1021,7 @@ async function fetchWeatherBundle(gridLat, gridLon, exactLat, exactLon, opts, en
   if (includeAqi && hasAqiProvider(env)) {
     const forecastTimes = weatherRes.data?.hourly?.time || [];
     // If WeatherAPI already served this forecast, reuse its embedded air_quality with 0 extra calls
-    const waPm25 = Number(weatherRes.raw?.current?.air_quality?.pm2_5);
+    const waPm25 = parseFiniteNumber(weatherRes.raw?.current?.air_quality?.pm2_5);
     if (Number.isFinite(waPm25) && waPm25 >= 0 && forecastTimes.length > 0) {
       const aqi = pm25ToUsAqi(waPm25);
       if (aqi !== null) {
@@ -1293,10 +1294,14 @@ function handleGeo(request) {
   const cf = request.cf || {};
   const lat = Number.parseFloat(cf.latitude);
   const lon = Number.parseFloat(cf.longitude);
+  const headers = securityHeaders({
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "private, no-store"
+  });
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    return jsonResp(200, { ok: false }, { "Cache-Control": "private, no-store" });
+    return new Response(JSON.stringify({ ok: false }), { status: 200, headers });
   }
-  return jsonResp(200, {
+  return new Response(JSON.stringify({
     ok: true,
     lat: Number(lat.toFixed(4)),
     lon: Number(lon.toFixed(4)),
@@ -1305,7 +1310,7 @@ function handleGeo(request) {
     regionCode: sanitizeSingleLine(cf.regionCode || "", 16),
     country: sanitizeSingleLine(cf.country || "US", 8).toUpperCase(),
     timezone: sanitizeSingleLine(cf.timezone || "", 64)
-  }, { "Cache-Control": "private, no-store" });
+  }), { status: 200, headers });
 }
 
 async function handleStationsApi(env, ctx) {
@@ -1498,7 +1503,6 @@ export default {
       }
 
       if (pathname === "/geo") {
-        if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders() });
         if (request.method !== "GET" && request.method !== "HEAD") return plainText(405, "Method Not Allowed");
         return handleGeo(request);
       }
