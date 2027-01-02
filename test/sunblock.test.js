@@ -27,6 +27,7 @@ import {
   normalizeNwsHourlyForecast,
   normalizeOpenWeatherForecast,
   normalizeWeatherApiForecast,
+  parseFiniteNumber,
   pm25ToUsAqi
 } from "../server-ics.js";
 
@@ -34,7 +35,8 @@ import {
   buildClientTideModel,
   buildClientWeatherModel,
   buildOutlook365SubscribeUrl,
-  buildOutlookSubscribeUrl
+  buildOutlookSubscribeUrl,
+  fetchWeatherPreview
 } from "../public/sunblock-core.js";
 
 import worker from "../worker.js";
@@ -104,6 +106,17 @@ test("escapeIcsText, foldIcsLine, computeSolarTimes, pm25ToUsAqi, and Outlook su
   assert.equal(pm25ToUsAqi(8.0), 44);
   assert.equal(pm25ToUsAqi(40.0), 112);
   assert.equal(pm25ToUsAqi(150.0), 225);
+  assert.equal(pm25ToUsAqi(null), null);
+  assert.equal(pm25ToUsAqi(""), null);
+  assert.equal(Number.isNaN(parseFiniteNumber(null)), true);
+  assert.equal(Number.isNaN(parseFiniteNumber("")), true);
+  assert.equal(Number.isNaN(parseFiniteNumber(false)), true);
+  assert.equal(parseFiniteNumber(0), 0);
+  assert.equal(normalizeAirNowForecast([{ DateForecast: "2026-07-01", AQI: null }, { DateForecast: "2026-07-02", AQI: "" }], ["2026-07-01T12:00"]), null);
+  assert.equal(Number.isNaN(normalizeNwsHourlyForecast([{ startTime: "2026-07-01T12:00:00Z", temperature: null, temperatureUnit: "F", isDaytime: true }], "UTC").hourly.temperature_2m[0]), true);
+  assert.equal(normalizeMetNoForecast({ properties: { timeseries: [{ time: "2026-07-01T12:00:00Z", data: { instant: { details: { air_temperature: null } } } }] } }, 51.5, -0.1, "UTC").hourly.temperature_2m.length, 0);
+  assert.equal(Number.isNaN(normalizeWeatherApiForecast({ location: { tz_id: "UTC" }, current: { temp_c: null }, forecast: { forecastday: [{ date: "2026-07-01", hour: [{ time_epoch: 1782907200, time: "2026-07-01 12:00", temp_c: null, wind_degree: null }] }] } }, 51.5, -0.1).hourly.temperature_2m[0]), true);
+  assert.equal(normalizeOpenWeatherForecast({ list: [{ dt: 1782907200, main: { temp: null } }] }, 51.5, -0.1, "UTC").hourly.temperature_2m.length, 0);
 
   assert.equal(metNoSymbolToWmo("heavysnowshowers_day"), 86);
   assert.equal(metNoSymbolToWmo("rainandthunder"), 95);
@@ -580,13 +593,16 @@ test("Cloudflare Worker uses zero Open-Meteo: NWS (US), MET Norway (Global), Wea
     assert.equal(hj.providers.geocoding, "geonames-kv+census-zcta5");
     assert.deepEqual(hj.providers.aqi, ["airnow"]);
 
-    // 2. /geo returns Cloudflare cf edge metadata
+    // 2. /geo returns Cloudflare cf edge metadata without wildcard CORS
     const geoReq = new Request("https://sunblock.app/geo");
     Object.defineProperty(geoReq, "cf", {
       value: { city: "Beverly", region: "Massachusetts", regionCode: "MA", country: "US", latitude: "42.56", longitude: "-70.88", timezone: "America/New_York" }
     });
     const geoRes = await worker.fetch(geoReq, {}, ctx);
+    assert.equal(geoRes.headers.get("access-control-allow-origin"), null);
     assert.equal((await geoRes.json()).city, "Beverly");
+    const geoOptRes = await worker.fetch(new Request("https://sunblock.app/geo", { method: "OPTIONS" }), {}, ctx);
+    assert.equal(geoOptRes.status, 405);
 
     // 3. Zero-upstream GeoNames KV + US Census ZIP geocoding
     fetchedUrls.length = 0;
@@ -677,6 +693,26 @@ test("Cloudflare Worker uses zero Open-Meteo: NWS (US), MET Norway (Global), Wea
     );
     assert.equal(rootRes.status, 200);
     assert.ok(!rootRes.headers.get("content-security-policy").includes("open-meteo"));
+
+    // 9. fetchWeatherPreview caches unavailable AQI responses instead of re-fetching on every toggle
+    let previewCalls = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).startsWith("/api/preview")) {
+        previewCalls++;
+        return new Response(JSON.stringify({
+          forecast: { timezone: "UTC", source: "met-no", hourly: { time: [`${todayIso}T12:00`], temperature_2m: [20], apparent_temperature: [20], is_day: [1], uv_index: [2], weather_code: [0], precipitation_probability: [0], precipitation: [0], wind_speed_10m: [5], wind_gusts_10m: [8], wind_direction_10m: [180] }, daily: { time: [todayIso], sunrise: [""], sunset: [""], precipitation_sum: [0], precipitation_probability_max: [0] } },
+          aqi: null,
+          aqiAvailable: true,
+          alerts: null,
+          source: "met-no",
+          stale: false
+        }), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+    await fetchWeatherPreview({ lat: 12.34, lon: 56.78, units: "C", includeAqi: true });
+    await fetchWeatherPreview({ lat: 12.34, lon: 56.78, units: "F", includeAqi: true });
+    assert.equal(previewCalls, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }
