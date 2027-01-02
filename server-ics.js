@@ -233,9 +233,8 @@ export function computeSolarTimes(lat, lon, dateIso, timeZone) {
   };
 }
 
-// Determine whether the sun is above the horizon (-0.833° refraction) at a given UTC timestamp.
-export function isDayAtUtc(lat, lon, utcMs) {
-  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(utcMs)) return 1;
+// Solar altitude sine at a UTC instant, using the NOAA solar equations (±1 min accuracy worldwide).
+function solarAltitudeSin(lat, lon, utcMs) {
   const d = new Date(utcMs);
   const rad = Math.PI / 180;
   const year = d.getUTCFullYear();
@@ -251,8 +250,22 @@ export function isDayAtUtc(lat, lon, utcMs) {
     0.002697 * Math.cos(3 * gamma) + 0.00148 * Math.sin(3 * gamma);
   const trueSolarMin = (((utcHours * 60 + eqTime + 4 * lon) % 1440) + 1440) % 1440;
   const haRad = ((trueSolarMin / 4) - 180) * rad;
-  const sinAlt = Math.sin(lat * rad) * Math.sin(decl) + Math.cos(lat * rad) * Math.cos(decl) * Math.cos(haRad);
-  return sinAlt > Math.sin(-0.833 * rad) ? 1 : 0;
+  return Math.sin(lat * rad) * Math.sin(decl) + Math.cos(lat * rad) * Math.cos(decl) * Math.cos(haRad);
+}
+
+// Determine whether the sun is above the horizon (-0.833° refraction) at a given UTC timestamp.
+export function isDayAtUtc(lat, lon, utcMs) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(utcMs)) return 1;
+  return solarAltitudeSin(lat, lon, utcMs) > Math.sin(-0.833 * Math.PI / 180) ? 1 : 0;
+}
+
+// Clear-sky UV index estimate from solar elevation (no cloud or ozone correction), derived from the
+// same NOAA solar equations: 12.5 * sinAlt^2.42 rounded to one decimal; 0 when the sun is at or below the horizon.
+export function computeUvIndexAtUtc(lat, lon, utcMs) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(utcMs)) return 0;
+  const sinAlt = solarAltitudeSin(lat, lon, utcMs);
+  if (sinAlt <= 0) return 0;
+  return Math.round(12.5 * Math.pow(sinAlt, 2.42) * 10) / 10;
 }
 
 function selectCurrentHourIndex(utcMsArr, nowDate) {
@@ -371,7 +384,7 @@ export function normalizeNwsHourlyForecast(periods, timeZone = "America/New_York
     pProbs.push(prob);
     pAmts.push(0);
     isDays.push(dayFlag);
-    uvs.push(0);
+    uvs.push(computeUvIndexAtUtc(lat, lon, parsedMs));
     codes.push(code);
     winds.push(windKmh);
     gusts.push(windKmh);
