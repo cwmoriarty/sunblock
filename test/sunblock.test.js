@@ -19,6 +19,7 @@ import {
   buildTideIcs,
   buildWeatherIcs,
   computeSolarTimes,
+  computeUvIndexAtUtc,
   escapeIcsText,
   foldIcsLine,
   metNoSymbolToWmo,
@@ -202,6 +203,52 @@ test("MET Norway, WeatherAPI, OpenWeatherMap, and AirNow normalizers produce acc
   );
   assert.equal(anAqi.source, "airnow");
   assert.equal(anAqi.hourly.us_aqi[0], 122);
+});
+
+test("computeUvIndexAtUtc and NWS hourly normalizer populate UV index for US NOAA/NWS forecasts", () => {
+  // Midnight in Beverly, MA (US Eastern): sun below the horizon.
+  assert.equal(computeUvIndexAtUtc(42.5704, -70.8677, Date.parse("2026-06-21T04:00:00Z")), 0);
+
+  // Clear-sky summer noon at the same spot: extreme UV (the formula gives about 10.5).
+  const summerNoon = computeUvIndexAtUtc(42.5704, -70.8677, Date.parse("2026-06-21T16:00:00Z"));
+  assert.ok(summerNoon >= 9 && summerNoon <= 12, `Summer noon UV out of range: ${summerNoon}`);
+
+  // Winter noon is above zero but weaker than summer noon.
+  const winterNoon = computeUvIndexAtUtc(42.5704, -70.8677, Date.parse("2026-12-21T16:00:00Z"));
+  assert.ok(winterNoon > 0 && winterNoon < summerNoon, `Winter noon UV ${winterNoon} not between 0 and ${summerNoon}`);
+
+  // Polar night at Utqiagvik, Alaska.
+  assert.equal(computeUvIndexAtUtc(71.29, -156.79, Date.parse("2026-12-21T20:00:00Z")), 0);
+
+  // Invalid input guard.
+  assert.equal(computeUvIndexAtUtc(NaN, -70.8677, Date.parse("2026-06-21T16:00:00Z")), 0);
+
+  // The NWS normalizer populates hourly.uv_index from solar elevation instead of hardcoded zeros.
+  const uvPeriod = {
+    temperature: 70,
+    temperatureUnit: "F",
+    isDaytime: true,
+    shortForecast: "Sunny",
+    probabilityOfPrecipitation: { value: 0 },
+    relativeHumidity: { value: 50 },
+    windSpeed: "5 mph",
+    windDirection: "S"
+  };
+  const nwsUvNorm = normalizeNwsHourlyForecast(
+    [
+      { ...uvPeriod, startTime: "2026-06-21T04:00:00Z" },
+      { ...uvPeriod, startTime: "2026-06-21T10:00:00Z" },
+      { ...uvPeriod, startTime: "2026-06-21T16:00:00Z" },
+      { ...uvPeriod, startTime: "2026-06-21T22:00:00Z" }
+    ],
+    "America/New_York", 42.5704, -70.8677, new Date("2026-06-21T12:00:00Z")
+  );
+  assert.equal(nwsUvNorm.hourly.uv_index.length, 4);
+  assert.equal(nwsUvNorm.hourly.uv_index[0], 0);
+  assert.ok(nwsUvNorm.hourly.uv_index[2] >= 9, `Midday NWS UV too low: ${nwsUvNorm.hourly.uv_index[2]}`);
+  for (const uvVal of nwsUvNorm.hourly.uv_index) {
+    assert.ok(uvVal >= 0, `Negative UV index in NWS hourly output: ${uvVal}`);
+  }
 });
 
 test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale current, and RFC 5545 output", () => {
