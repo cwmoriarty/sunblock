@@ -434,7 +434,7 @@ export function normalizeNwsAlerts(alertData, timeZone, latKey = "0.00", lonKey 
     .map((c) => c.event);
 }
 
-// Convert a cached metric Open-Meteo/NWS payload to Imperial (°F, mph, in) in <0.1 ms.
+// Convert a cached metric forecast payload to Imperial (°F, mph, in) in <0.1 ms.
 export function convertMetricForecastToImperial(metricData) {
   const cToF = (v) => (Number.isFinite(v) ? (v * 9) / 5 + 32 : v);
   const kmhToMph = (v) => (Number.isFinite(v) ? v * 0.621371 : v);
@@ -568,7 +568,26 @@ function resolveHourlyUtcMs(times, timeZone, providedUtcMs) {
   return out;
 }
 
-// Build structured weather events + daily briefings from an Open-Meteo or normalized NWS response.
+export function weatherSourceCredit(source) {
+  switch (String(source || "").toLowerCase()) {
+    case "noaa-nws": return "NOAA/NWS (Public Domain)";
+    case "met-no": return "Data from MET Norway (CC BY 4.0)";
+    case "weatherapi": return "WeatherAPI.com";
+    case "openweathermap": return "OpenWeatherMap (CC BY-SA 4.0)";
+    default: return "NOAA/NWS & MET Norway";
+  }
+}
+
+export function aqiSourceCredit(source) {
+  switch (String(source || "").toLowerCase()) {
+    case "airnow": return "EPA AirNow (Public Domain)";
+    case "openaq": return "OpenAQ";
+    case "weatherapi": return "WeatherAPI.com";
+    default: return "Air Quality Data";
+  }
+}
+
+// Build structured weather events + daily briefings from normalized NWS, MET Norway, WeatherAPI, or OpenWeatherMap data.
 export function buildWeatherModel(forecastData, options = {}) {
   const {
     latitude = 0,
@@ -590,9 +609,12 @@ export function buildWeatherModel(forecastData, options = {}) {
   } = options;
 
   const tz = sanitizeTimeZone(forecastData.timezone, "UTC");
-  const isNwsSource = forecastData.source === "noaa-nws";
+  const providerSource = forecastData.source || "met-no";
+  const isNwsSource = providerSource === "noaa-nws";
   const hasQpf = forecastData.hasQpf !== false && !isNwsSource;
-  const sourceCredit = isNwsSource ? "NOAA/NWS (Public Domain)" : "Open-Meteo (CC BY 4.0)";
+  const hasPrecipProb = forecastData.hasPrecipProb !== false;
+  const sourceCredit = weatherSourceCredit(providerSource);
+  const aqiCredit = aqiSourceCredit(aqiData?.source);
   const tempUnit = forecastData.current_units?.temperature_2m || forecastData.hourly_units?.temperature_2m || "°F";
   const rawWindUnit = forecastData.current_units?.wind_speed_10m || forecastData.hourly_units?.wind_speed_10m || "mph";
   const windUnit = rawWindUnit === "mp/h" ? "mph" : rawWindUnit;
@@ -646,7 +668,7 @@ export function buildWeatherModel(forecastData, options = {}) {
       });
     }
     return {
-      source: isNwsSource ? "noaa-nws" : "open-meteo",
+      source: providerSource,
       location: address,
       latitude: Number(latKey),
       longitude: Number(lonKey),
@@ -762,12 +784,13 @@ export function buildWeatherModel(forecastData, options = {}) {
         daylightCount++;
       }
     }
-    // Only flag polar night / midnight sun on near-complete high-latitude days (prevents
-    // partial evening NWS windows for mid-latitude cities like Miami from claiming Polar night).
+    // Honor explicit astronomical polar state when provided (works on sparse 6-hourly forecasts too),
+    // otherwise require near-complete high-latitude days so evening NWS slices never claim Polar night.
+    const dailyPolar = daily.polar?.[dIdx] || "";
     const isFullDay = indices.length >= 20;
     const isHighLat = Math.abs(latNum) >= 60;
-    const isPolarNight = isFullDay && isHighLat && daylightCount === 0;
-    const isMidnightSun = isFullDay && isHighLat && daylightCount > 0 && daylightCount >= indices.length;
+    const isPolarNight = dailyPolar === "night" || (isFullDay && isHighLat && daylightCount === 0);
+    const isMidnightSun = dailyPolar === "day" || (isFullDay && isHighLat && daylightCount > 0 && daylightCount >= indices.length);
     const useWakingTemps = daylightCount < 6;
 
     let peakUv = 0;
@@ -826,9 +849,18 @@ export function buildWeatherModel(forecastData, options = {}) {
         const pProb = Number(hourly.precipitation_probability?.[i] ?? 0);
         const pAmt = Number(hourly.precipitation?.[i] ?? hourly.rain?.[i] ?? 0);
         const wCode = Number(hourly.weather_code?.[i] ?? 0);
-        const precipQualifies = hasQpf ? (pProb >= 45 && pAmt > 0) : (pProb >= 45 && wCode >= 51);
-        if (precipQualifies && (pProb > peakPrecipProb || (pProb === peakPrecipProb && pAmt > peakPrecipAmt))) {
-          peakPrecipProb = pProb;
+        const minAmtThreshold = precipUnit === "mm" ? 0.3 : 0.012;
+        let precipQualifies = false;
+        let betterPrecip = false;
+        if (hasPrecipProb) {
+          precipQualifies = hasQpf ? (pProb >= 45 && pAmt > 0) : (pProb >= 45 && wCode >= 51);
+          betterPrecip = pProb > peakPrecipProb || (pProb === peakPrecipProb && pAmt > peakPrecipAmt);
+        } else if (hasQpf) {
+          precipQualifies = pAmt >= minAmtThreshold;
+          betterPrecip = pAmt > peakPrecipAmt;
+        }
+        if (precipQualifies && betterPrecip) {
+          peakPrecipProb = hasPrecipProb ? pProb : 0;
           peakPrecipAmt = hasQpf ? pAmt : 0;
           peakPrecipIdx = i;
         }
@@ -902,7 +934,15 @@ export function buildWeatherModel(forecastData, options = {}) {
       if (peakPrecipIdx >= 0) {
         const pCode = hourly.weather_code?.[peakPrecipIdx];
         const isSnow = [71, 73, 75, 77, 85, 86].includes(pCode);
-        bannerParts.push(`${Math.round(peakPrecipProb)}% ${isSnow ? "snow" : "rain"}`);
+        const kindWord = isSnow ? "snow" : "rain";
+        if (hasPrecipProb && peakPrecipProb > 0) {
+          bannerParts.push(`${Math.round(peakPrecipProb)}% ${kindWord}`);
+        } else if (dayPrecipSum > 0) {
+          const sumTxt = precipUnit === "mm" ? `${dayPrecipSum.toFixed(1)} mm` : `${dayPrecipSum.toFixed(2)} in`;
+          bannerParts.push(`${sumTxt} ${kindWord}`);
+        } else {
+          bannerParts.push(isSnow ? "Snow" : "Rain");
+        }
       } else if (roundedPeakUv >= minUV) {
         bannerParts.push(`UV ${roundedPeakUv}`);
       }
@@ -926,9 +966,13 @@ export function buildWeatherModel(forecastData, options = {}) {
       const windLine = dayMaxWind > 0
         ? `Wind up to ${Math.round(dayMaxWind)} ${windUnit}${dayMaxWindDir ? ` ${dayMaxWindDir}` : ""}${dayMaxGust > dayMaxWind + 5 ? ` (gusts ${Math.round(dayMaxGust)})` : ""}`
         : "";
-      const rainLine = dayPrecipProbMax > 0
-        ? `Precip ${Math.round(dayPrecipProbMax)}%${dayPrecipSum > 0 ? ` (${dayPrecipSum.toFixed(2)} ${precipUnit})` : ""}`
-        : "Dry (0% precip)";
+      const rainLine = hasPrecipProb
+        ? (dayPrecipProbMax > 0
+            ? `Precip ${Math.round(dayPrecipProbMax)}%${dayPrecipSum > 0 ? ` (${dayPrecipSum.toFixed(2)} ${precipUnit})` : ""}`
+            : "Dry (0% precip)")
+        : (dayPrecipSum > 0
+            ? `Precip ${dayPrecipSum.toFixed(precipUnit === "mm" ? 1 : 2)} ${precipUnit}`
+            : "Dry");
       const uvClock = peakUvIdx >= 0 ? formatLocalClock(times[peakUvIdx]) : "";
       const uvLine = roundedPeakUv > 0
         ? `UV ${roundedPeakUv} (${uvCategory(roundedPeakUv)})${uvClock ? ` at ${uvClock}` : ""}${roundedPeakUv >= 6 ? " · SPF 30+" : ""}`
@@ -1123,15 +1167,19 @@ export function buildWeatherModel(forecastData, options = {}) {
       const precipEmoji = wmoji(precipCode, hourly.is_day?.[peakPrecipIdx]) || "☔";
       const precipLabel = wmoLabel(precipCode, hourly.is_day?.[peakPrecipIdx]);
       const minRate = precipUnit === "mm" ? 0.2 : 0.01;
-      const amtRounded = hasQpf && peakPrecipAmt >= minRate ? `${peakPrecipAmt.toFixed(2)} ${precipUnit}` : "";
+      const amtDecimals = precipUnit === "mm" ? 1 : 2;
+      const amtRounded = hasQpf && peakPrecipAmt >= minRate ? `${peakPrecipAmt.toFixed(amtDecimals)} ${precipUnit}` : "";
       const isWinter = [56, 57, 66, 67, 71, 73, 75, 77, 85, 86].includes(precipCode);
-      const tip = isWinter ? "Watch for slick roads" : (peakPrecipProb >= 60 ? "Bring umbrella" : "");
+      const tip = isWinter ? "Watch for slick roads" : ((peakPrecipProb >= 60 || (!hasPrecipProb && peakPrecipAmt >= (precipUnit === "mm" ? 1.0 : 0.04))) ? "Bring umbrella" : "");
       const descParts = [
-        `${precipLabel} (${Math.round(peakPrecipProb)}% chance)`,
-        amtRounded ? `Peak rate ${amtRounded}/hr` : "",
-        hasQpf && dayPrecipSum > 0 ? `Day total ${dayPrecipSum.toFixed(2)} ${precipUnit}` : "",
+        hasPrecipProb && peakPrecipProb > 0 ? `${precipLabel} (${Math.round(peakPrecipProb)}% chance)` : precipLabel,
+        amtRounded ? `Peak ${amtRounded}` : "",
+        hasQpf && dayPrecipSum > 0 ? `Day total ${dayPrecipSum.toFixed(amtDecimals)} ${precipUnit}` : "",
         tip
       ].filter(Boolean);
+      const precipSummary = hasPrecipProb && peakPrecipProb > 0
+        ? `${precipEmoji} ${Math.round(peakPrecipProb)}% ${precipLabel}`.trim()
+        : `${precipEmoji} ${precipLabel}${amtRounded ? ` (${amtRounded})` : ""}`.trim();
 
       events.push({
         kind: "precip",
@@ -1141,7 +1189,7 @@ export function buildWeatherModel(forecastData, options = {}) {
         utcEnd: calDateUTC(new Date(pMs + 60 * 60000)),
         duration: "PT1H",
         isoStart: times[peakPrecipIdx],
-        summary: `${precipEmoji} ${Math.round(peakPrecipProb)}% ${precipLabel}`.trim(),
+        summary: precipSummary,
         description: `${descParts.join(" · ")}\nSunblock · ${sourceCredit}`,
         precipProb: Math.round(peakPrecipProb),
         precipAmt: hasQpf ? Number(peakPrecipAmt.toFixed(2)) : 0,
@@ -1194,7 +1242,7 @@ export function buildWeatherModel(forecastData, options = {}) {
         duration: "PT1H",
         isoStart: times[peakAqiIdx],
         summary: `😷 AQI ${roundedAqi} · ${cat.short}`,
-        description: `${aqiDesc.join(" · ")}\nSunblock · Open-Meteo (CC BY 4.0)`,
+        description: `${aqiDesc.join(" · ")}\nSunblock · ${aqiCredit}`,
         aqi: roundedAqi,
         pm25: peakPm25 !== null ? Number(peakPm25.toFixed(1)) : null,
         condition: cat.full
@@ -1224,7 +1272,7 @@ export function buildWeatherModel(forecastData, options = {}) {
   }
 
   return {
-    source: isNwsSource ? "noaa-nws" : "open-meteo",
+    source: providerSource,
     location: address,
     latitude: Number(latKey),
     longitude: Number(lonKey),

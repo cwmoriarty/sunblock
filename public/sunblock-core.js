@@ -133,41 +133,15 @@ export async function detectIpLocation() {
   };
 }
 
-// Same-origin geocoding via /api/geocode (KV US Census ZIPs + state-aware Open-Meteo search).
+// Same-origin geocoding via /api/geocode (WEATHER_KV US Census ZIPs + GeoNames cities5000 + commercial backups).
 export async function searchLocations(query, signal) {
   const trimmed = (query || "").trim();
   if (trimmed.length < 2) return [];
 
-  try {
-    const res = await fetchWithTimeout(`/api/geocode?q=${encodeURIComponent(trimmed)}`, 4500, signal);
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data.results)) return data.results;
-    }
-  } catch (err) {
-    if (err.name === "AbortError") throw err;
-  }
-
-  // Fallback for standalone local static testing without Worker
-  const omUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=6&language=en&format=json`;
-  const res = await fetchWithTimeout(omUrl, 4500, signal);
+  const res = await fetchWithTimeout(`/api/geocode?q=${encodeURIComponent(trimmed)}`, 4500, signal);
   if (!res.ok) throw new Error(`Geocoding failed: ${res.status}`);
   const data = await res.json();
-  return (data.results || []).map((item) => {
-    const country = (item.country_code || "US").toUpperCase();
-    const stateAbbr = formatRegionCode(item.admin1, "", country);
-    const shortName = stateAbbr && country === "US"
-      ? `${item.name}, ${stateAbbr}`
-      : (item.admin1 && item.admin1 !== item.name ? `${item.name}, ${item.admin1}` : `${item.name}, ${country}`);
-    const subParts = [item.admin2, item.admin1, item.country].filter((p) => p && p !== item.name);
-    return {
-      name: shortName,
-      subtitle: subParts.join(", "),
-      lat: Number(item.latitude),
-      lon: Number(item.longitude),
-      country
-    };
-  }).filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+  return Array.isArray(data.results) ? data.results : [];
 }
 
 export function parseLocalDateKey(dateKey) {
@@ -316,7 +290,8 @@ export async function fetchWeatherPreview(params, signal) {
         maxDays: 14
       }),
       source: cached.source || "cache",
-      stale: Boolean(cached.stale)
+      stale: Boolean(cached.stale),
+      aqiAvailable: Boolean(cached.aqiAvailable)
     };
   }
 
@@ -335,8 +310,9 @@ export async function fetchWeatherPreview(params, signal) {
           key: gridKey,
           forecast: bundle.forecast,
           aqi: bundle.aqi || cached?.aqi || null,
+          aqiAvailable: Boolean(bundle.aqiAvailable),
           alerts: bundle.alerts || null,
-          source: bundle.source || "open-meteo",
+          source: bundle.source || "met-no",
           stale: Boolean(bundle.stale),
           expiresAt: Date.now() + 15 * 60 * 1000,
           hardExpiresAt: Date.now() + 6 * 60 * 60 * 1000
@@ -367,7 +343,8 @@ export async function fetchWeatherPreview(params, signal) {
       maxDays: 14
     }),
     source: entry.source,
-    stale: entry.stale
+    stale: entry.stale,
+    aqiAvailable: Boolean(entry.aqiAvailable)
   };
 }
 

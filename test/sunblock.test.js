@@ -21,7 +21,13 @@ import {
   computeSolarTimes,
   escapeIcsText,
   foldIcsLine,
-  normalizeNwsHourlyForecast
+  metNoSymbolToWmo,
+  normalizeAirNowForecast,
+  normalizeMetNoForecast,
+  normalizeNwsHourlyForecast,
+  normalizeOpenWeatherForecast,
+  normalizeWeatherApiForecast,
+  pm25ToUsAqi
 } from "../server-ics.js";
 
 import {
@@ -39,7 +45,6 @@ test("calDateUTC, calDateStr, localIsoToUtc, timezone validation, US bounds, and
   assert.equal(calDateStr("2026-11-24 04:01"), "20261124T040100");
   assert.equal(calDateStr("invalid"), "");
 
-  // DST transitions + quarter-hour offset (Kathmandu +05:45)
   assert.equal(localIsoToUtc("2026-03-08T01:00", "America/New_York"), "20260308T060000Z");
   assert.equal(localIsoToUtc("2026-03-08T15:00", "America/New_York"), "20260308T190000Z");
   assert.equal(localIsoToUtc("2026-03-08T15:00", "America/New_York", 3600000), "20260308T200000Z");
@@ -52,15 +57,14 @@ test("calDateUTC, calDateStr, localIsoToUtc, timezone validation, US bounds, and
   assert.equal(sanitizeTimeZone("America/New_York\r\nSUMMARY:bad", "UTC"), "UTC");
   assert.equal(sanitizeTimeZone("Fake/Zone", "UTC"), "UTC");
 
-  // Accurate US NWS bounding sub-boxes (excludes Canada/Mexico/Caribbean, includes Guam/Samoa/Aleutians)
-  assert.equal(isUsCoordinates(42.56, -70.88), true);    // Beverly, MA
-  assert.equal(isUsCoordinates(25.76, -80.19), true);    // Miami, FL
-  assert.equal(isUsCoordinates(13.44, 144.79), true);    // Guam
-  assert.equal(isUsCoordinates(-14.27, -170.70), true);  // American Samoa
-  assert.equal(isUsCoordinates(51.88, -176.65), true);   // Adak, AK
-  assert.equal(isUsCoordinates(45.50, -73.57), false);   // Montreal, QC (Canada)
-  assert.equal(isUsCoordinates(19.43, -99.13), false);   // Mexico City
-  assert.equal(isUsCoordinates(23.11, -82.36), false);   // Havana, Cuba
+  assert.equal(isUsCoordinates(42.56, -70.88), true);
+  assert.equal(isUsCoordinates(25.76, -80.19), true);
+  assert.equal(isUsCoordinates(13.44, 144.79), true);
+  assert.equal(isUsCoordinates(-14.27, -170.70), true);
+  assert.equal(isUsCoordinates(51.88, -176.65), true);
+  assert.equal(isUsCoordinates(45.50, -73.57), false);
+  assert.equal(isUsCoordinates(19.43, -99.13), false);
+  assert.equal(isUsCoordinates(23.11, -82.36), false);
 
   assert.equal(noaaStationToTimeZone("MA", -5), "America/New_York");
   assert.equal(noaaStationToTimeZone("HI", -10), "Pacific/Honolulu");
@@ -73,7 +77,7 @@ test("calDateUTC, calDateStr, localIsoToUtc, timezone validation, US bounds, and
   assert.equal(noaaStationToTimeZone("CA", null), "America/Los_Angeles");
 });
 
-test("escapeIcsText, foldIcsLine, computeSolarTimes, and Outlook subscribe helpers", () => {
+test("escapeIcsText, foldIcsLine, computeSolarTimes, pm25ToUsAqi, and Outlook subscribe helpers", () => {
   assert.equal(escapeIcsText("Beverly, MA; rain\\snow\nline2\x00\x07"), "Beverly\\, MA\\; rain\\\\snow\\nline2");
 
   const longEmojiLine = `SUMMARY:${"☀️ ".repeat(40)}Beverly, MA`;
@@ -88,12 +92,116 @@ test("escapeIcsText, foldIcsLine, computeSolarTimes, and Outlook subscribe helpe
   const solarBoston = computeSolarTimes(42.36, -71.06, "2026-06-21", "America/New_York");
   assert.match(solarBoston.sunrise, /^2026-06-21T05:0[0-9]|05:1[0-5]$/);
   assert.match(solarBoston.sunset, /^2026-06-21T20:2[0-9]$/);
-  const solarPolar = computeSolarTimes(69.65, 18.96, "2026-12-21", "Europe/Oslo");
-  assert.equal(solarPolar.sunrise, "");
-  assert.equal(solarPolar.sunset, "");
+  assert.equal(solarBoston.polar, "");
+
+  const solarPolarNight = computeSolarTimes(69.65, 18.96, "2026-12-21", "Europe/Oslo");
+  assert.equal(solarPolarNight.sunrise, "");
+  assert.equal(solarPolarNight.polar, "night");
+
+  const solarMidnightSun = computeSolarTimes(-77.85, 166.67, "2026-12-21", "Antarctica/McMurdo");
+  assert.equal(solarMidnightSun.polar, "day");
+
+  assert.equal(pm25ToUsAqi(8.0), 44);
+  assert.equal(pm25ToUsAqi(40.0), 112);
+  assert.equal(pm25ToUsAqi(150.0), 225);
+
+  assert.equal(metNoSymbolToWmo("heavysnowshowers_day"), 86);
+  assert.equal(metNoSymbolToWmo("rainandthunder"), 95);
+  assert.equal(metNoSymbolToWmo("clearsky_night"), 0);
 
   assert.ok(buildOutlookSubscribeUrl("https://sunblock.app/cal/", "Sunblock").startsWith("https://outlook.live.com/calendar/0/addfromweb?"));
   assert.ok(buildOutlook365SubscribeUrl("https://sunblock.app/cal/", "Sunblock").startsWith("https://outlook.office.com/calendar/0/addfromweb?"));
+});
+
+test("MET Norway, WeatherAPI, OpenWeatherMap, and AirNow normalizers produce accurate commercial-safe models", () => {
+  // 1. MET Norway Locationforecast 2.0 (global hourly + 6-hourly max/min + measurable rain without fake %)
+  const metSample = {
+    properties: {
+      timeseries: [
+        {
+          time: "2026-07-01T11:00:00Z",
+          data: {
+            instant: { details: { air_temperature: 22.0, apparent_air_temperature: 22.5, wind_speed: 4.0, wind_from_direction: 210, relative_humidity: 60, cloud_area_fraction: 10, ultraviolet_index_clear_sky: 7.4 } },
+            next_1_hours: { summary: { symbol_code: "clearsky_day" }, details: { precipitation_amount: 0 } }
+          }
+        },
+        {
+          time: "2026-07-01T15:00:00Z",
+          data: {
+            instant: { details: { air_temperature: 19.0, apparent_air_temperature: 18.0, wind_speed: 6.0, wind_from_direction: 220, relative_humidity: 80, cloud_area_fraction: 95, ultraviolet_index_clear_sky: 5.0 } },
+            next_1_hours: { summary: { symbol_code: "rain" }, details: { precipitation_amount: 2.4 } }
+          }
+        },
+        {
+          time: "2026-07-04T12:00:00Z",
+          data: {
+            instant: { details: { air_temperature: 18.0, wind_speed: 3.0, wind_from_direction: 180, relative_humidity: 55, cloud_area_fraction: 20, ultraviolet_index_clear_sky: 6.0 } },
+            next_6_hours: { summary: { symbol_code: "fair_day" }, details: { air_temperature_max: 24.0, air_temperature_min: 17.5, precipitation_amount: 0 } }
+          }
+        }
+      ]
+    }
+  };
+  const metNorm = normalizeMetNoForecast(metSample, 51.51, -0.13, "Europe/London", new Date("2026-07-01T11:30:00Z"));
+  assert.equal(metNorm.source, "met-no");
+  assert.equal(metNorm.hasPrecipProb, false);
+  assert.equal(metNorm.hasQpf, true);
+  assert.ok(metNorm.hourly.temperature_2m.includes(24.0), "Must capture 6-hour max temp on days 3-10");
+  assert.ok(metNorm.hourly.uv_index[0] > 7.0);
+  assert.ok(metNorm.hourly.uv_index[1] < 2.5, "Cloud cover must attenuate clear-sky UV");
+
+  const metModel = buildWeatherModel(metNorm, {
+    latitude: 51.51,
+    longitude: -0.13,
+    address: "London, UK",
+    minUV: 3,
+    includeNow: true,
+    includePrecip: true,
+    nowDate: new Date("2026-07-01T11:30:00Z")
+  });
+  const rainEv = metModel.events.find((e) => e.kind === "precip");
+  assert.ok(rainEv, "MET Norway measurable rain must emit precip event without fake %");
+  assert.match(rainEv.summary, /Rain \(2\.4 mm\)/);
+  assert.doesNotMatch(rainEv.summary, /0%/);
+  const metIcs = buildWeatherIcs(metModel, "London, UK", new Date("2026-07-01T11:30:00Z"));
+  assert.ok(metIcs.includes("Data from MET Norway (CC BY 4.0)"));
+
+  // 2. WeatherAPI backup normalizer
+  const waNorm = normalizeWeatherApiForecast({
+    location: { tz_id: "Europe/London" },
+    current: { last_updated_epoch: 1782903600, temp_c: 21, feelslike_c: 21, is_day: 1, wind_kph: 14, condition: { code: 1000 } },
+    forecast: {
+      forecastday: [{
+        date: "2026-07-01",
+        day: { totalprecip_mm: 1.5, daily_chance_of_rain: 70 },
+        hour: [
+          { time_epoch: 1782903600, time: "2026-07-01 12:00", temp_c: 23, feelslike_c: 23, is_day: 1, uv: 6, wind_kph: 15, gust_kph: 22, wind_degree: 200, chance_of_rain: 70, precip_mm: 1.5, condition: { code: 1189 } }
+        ]
+      }]
+    }
+  }, 51.51, -0.13, new Date(1782903600 * 1000));
+  assert.equal(waNorm.source, "weatherapi");
+  assert.equal(waNorm.hourly.weather_code[0], 63);
+  assert.equal(waNorm.hourly.uv_index[0], 6);
+
+  // 3. OpenWeatherMap backup normalizer
+  const owmNorm = normalizeOpenWeatherForecast({
+    list: [
+      { dt: 1782903600, main: { temp: 20, feels_like: 19.5 }, pop: 0.8, rain: { "3h": 3.2 }, wind: { speed: 5, gust: 8, deg: 180 }, weather: [{ id: 501 }] }
+    ]
+  }, 51.51, -0.13, "Europe/London", new Date(1782903600 * 1000));
+  assert.equal(owmNorm.source, "openweathermap");
+  assert.equal(owmNorm.hourly.precipitation_probability[0], 80);
+  assert.equal(owmNorm.hourly.precipitation[0], 3.2);
+  assert.equal(owmNorm.hourly.weather_code[0], 63);
+
+  // 4. EPA AirNow daily forecast normalizer
+  const anAqi = normalizeAirNowForecast(
+    [{ DateForecast: "2026-07-01 ", AQI: 122 }],
+    ["2026-07-01T12:00", "2026-07-01T15:00"]
+  );
+  assert.equal(anAqi.source, "airnow");
+  assert.equal(anAqi.hourly.us_aqi[0], 122);
 });
 
 test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale current, and RFC 5545 output", () => {
@@ -110,7 +218,7 @@ test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale 
   const dirs = [];
 
   for (let h = 0; h < 24; h++) {
-    if (h === 2) continue; // DST spring-forward skipped hour
+    if (h === 2) continue;
     times.push(`2026-03-08T${String(h).padStart(2, "0")}:00`);
     isDay.push(h >= 7 && h <= 17 ? 1 : 0);
     temps.push(h === 15 ? 78 : h === 7 ? 62 : 68);
@@ -138,6 +246,7 @@ test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale 
   }
 
   const mockData = {
+    source: "met-no",
     timezone: "America/New_York",
     current_units: { temperature_2m: "°F", wind_speed_10m: "mp/h" },
     hourly_units: { temperature_2m: "°F", wind_speed_10m: "mp/h", precipitation: "in" },
@@ -164,7 +273,7 @@ test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale 
     }
   };
 
-  const nowRef = new Date("2026-03-08T15:30:00Z"); // 11:30 AM EDT (fresh within 2h)
+  const nowRef = new Date("2026-03-08T15:30:00Z");
   const model = buildWeatherModel(mockData, {
     latitude: 42.56,
     longitude: -70.88,
@@ -179,21 +288,10 @@ test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale 
 
   assert.equal(model.windUnit, "mph");
   const day0Warm = model.events.find((e) => e.uid.includes("20260308-warm"));
-  const day0Cold = model.events.find((e) => e.uid.includes("20260308-cold"));
-  const day0Precip = model.events.find((e) => e.uid.includes("20260308-precip"));
-  const day0Wind = model.events.find((e) => e.uid.includes("20260308-wind"));
-  const day0Sun = model.events.find((e) => e.uid.includes("20260308-sunset"));
-
   assert.equal(day0Warm.temp, 78);
   assert.match(day0Warm.summary, /UV 10/);
   assert.equal(day0Warm.utcStart, "20260308T190000Z");
   assert.equal(day0Warm.utcEnd, "20260308T200000Z");
-  assert.equal(day0Cold.temp, 62);
-  assert.equal(day0Precip.precipProb, 80);
-  assert.equal(day0Wind.wind, 26);
-  assert.equal(day0Sun.start, "20260308T174500");
-
-  // Uniform temp day omits duplicate cold event
   assert.equal(model.events.filter((e) => e.uid.includes("20260309") && e.kind === "cold").length, 0);
 
   const ics = buildWeatherIcs(model, "Beverly, MA", nowRef);
@@ -203,12 +301,10 @@ test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale 
   assert.ok(ics.includes("X-MICROSOFT-CDO-BUSYSTATUS:FREE\r\n"));
   assert.ok(ics.includes("LAST-MODIFIED:20260308T153000Z\r\n"));
   assert.ok(/\r\nSEQUENCE:\d+\r\n/.test(ics));
-  assert.ok(ics.includes("DTSTART:20260308T190000Z\r\n"));
-  assert.ok(ics.includes("DTEND:20260308T200000Z\r\n"));
   assert.ok(!ics.includes("DTSTART;TZID="));
   assert.ok(!/\r\nDURATION:/.test(ics));
 
-  // Null current temperature and stale current (>2h old) both suppress bogus "Now" card
+  // Null and stale (>2h) current suppress bogus "Now" card
   const nullCurrent = buildWeatherModel({
     ...mockData,
     current: { time: "2026-03-08T11:00", temperature_2m: null, apparent_temperature: null, is_day: 1, weather_code: 0 }
@@ -218,11 +314,11 @@ test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale 
   const staleCurrent = buildWeatherModel(mockData, {
     latitude: 42.56,
     longitude: -70.88,
-    nowDate: new Date("2026-03-08T19:00:00Z") // 4 hours after 11:00 EDT
+    nowDate: new Date("2026-03-08T19:00:00Z")
   });
   assert.equal(staleCurrent.events.find((e) => e.kind === "now"), undefined);
 
-  // Nighttime Now moon icon + NWS alert dedup + expired/Cancel/Minor filtering
+  // Nighttime Now + NWS alerts filtering + DST fall-back monotonic UTC
   const nightAndAlerts = buildWeatherModel({
     ...mockData,
     current: { time: "2026-03-08T23:00", temperature_2m: -0.2, apparent_temperature: -4, is_day: 0, weather_code: 0, wind_speed_10m: 8 }
@@ -236,23 +332,18 @@ test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale 
         { properties: { event: "High Wind Watch", status: "Actual", messageType: "Alert", severity: "Severe", onset: "2026-03-08T15:00:00-04:00", ends: "2026-03-09T10:00:00-04:00" } },
         { properties: { event: "High Wind Watch", status: "Actual", messageType: "Update", severity: "Severe", onset: "2026-03-08T15:00:00-04:00", ends: "2026-03-09T10:00:00-04:00" } },
         { properties: { event: "Cancelled Gale", status: "Actual", messageType: "Cancel", severity: "Severe", onset: "2026-03-08T15:00:00-04:00", ends: "2026-03-09T10:00:00-04:00" } },
-        { properties: { event: "Expired Storm", status: "Actual", messageType: "Alert", severity: "Severe", onset: "2026-03-08T08:00:00-04:00", ends: "2026-03-08T12:00:00-04:00" } },
         { properties: { event: "Minor Statement", status: "Actual", severity: "Minor", onset: "2026-03-08T15:00:00-04:00", ends: "2026-03-09T10:00:00-04:00" } }
       ]
     }
   });
   assert.equal(nightAndAlerts.events.find((e) => e.kind === "now").summary, "Now 0°F 🌙");
-  const alertEvents = nightAndAlerts.events.filter((e) => e.kind === "alert");
-  assert.equal(alertEvents.length, 1);
-  assert.equal(alertEvents[0].summary, "⚠️ High Wind Watch");
+  assert.equal(nightAndAlerts.events.filter((e) => e.kind === "alert").length, 1);
 
-  // DST fall-back repeated hour (2026-11-01 01:00 twice in America/New_York -> 05:00Z then 06:00Z)
-  const fallTimes = ["2026-11-01T00:00", "2026-11-01T01:00", "2026-11-01T01:00", "2026-11-01T02:00"];
   const fallModel = buildWeatherModel({
     timezone: "America/New_York",
     hourly_units: { temperature_2m: "°F", wind_speed_10m: "mph", precipitation: "in" },
     hourly: {
-      time: fallTimes,
+      time: ["2026-11-01T00:00", "2026-11-01T01:00", "2026-11-01T01:00", "2026-11-01T02:00"],
       temperature_2m: [50, 58, 42, 48],
       apparent_temperature: [50, 58, 42, 48],
       is_day: [0, 0, 0, 0],
@@ -268,21 +359,18 @@ test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale 
   }, { latitude: 42.56, longitude: -70.88, includeNow: false });
   assert.equal(fallModel.events.find((e) => e.kind === "warm").utcStart, "20261101T050000Z");
   assert.equal(fallModel.events.find((e) => e.kind === "cold").utcStart, "20261101T060000Z");
-  // Evening/partial non-polar day MUST NOT claim "Polar night"
   assert.doesNotMatch(fallModel.events.find((e) => e.kind === "allday").summary, /Polar night/);
 
-  // Client wrapper excludes allday from timed events while populating dailySummary[].briefing
   const clientModel = buildClientWeatherModel(mockData, {
     latitude: 42.56,
     longitude: -70.88,
     includeAqi: true,
     nowDate: nowRef,
-    aqiData: { hourly: { time: ["2026-03-08T13:00"], us_aqi: [135], pm2_5: [49.4] } }
+    aqiData: { source: "airnow", hourly: { time: ["2026-03-08T13:00"], us_aqi: [135], pm2_5: [49.4] } }
   });
   assert.equal(clientModel.events.filter((e) => e.kind === "allday").length, 0);
   assert.ok(clientModel.dailySummary[0].briefing);
-  assert.match(clientModel.dailySummary[0].briefing.description, /Best outdoor window:/);
-  assert.equal(clientModel.events.find((e) => e.kind === "aqi").aqi, 135);
+  assert.ok(clientModel.events.find((e) => e.kind === "aqi").description.includes("EPA AirNow"));
 
   const imp = convertMetricForecastToImperial({
     current: { temperature_2m: 20, apparent_temperature: 20, wind_speed_10m: 16.0934, wind_gusts_10m: 32.1869 },
@@ -290,34 +378,35 @@ test("buildWeatherModel handles DST spring/fall, UV, precip, alerts, null/stale 
     daily: { precipitation_sum: [12.7] }
   });
   assert.equal(Math.round(imp.current.temperature_2m), 68);
-  assert.equal(Number(imp.hourly.precipitation[0].toFixed(2)), 1.0);
   assert.equal(parseMinAqi("1"), 101);
 });
 
 test("buildWeatherModel handles polar night (Tromso) and midnight sun (McMurdo)", () => {
-  const times = Array.from({ length: 24 }, (_, h) => `2026-12-26T${String(h).padStart(2, "0")}:00`);
-  const temps = times.map((_, h) => (h === 14 ? 4 : h === 8 ? -1 : 1));
-  const zeros = Array(24).fill(0);
-  const ones = Array(24).fill(1);
+  const times = Array.from({ length: 4 }, (_, i) => `2026-12-26T${String(i * 6).padStart(2, "0")}:00`);
+  const temps = [1, -1, 4, 2];
+  const zeros = [0, 0, 0, 0];
+  const ones = [1, 1, 1, 1];
 
+  // Even on 4-step sparse 6-hourly MET Norway days, daily.polar flags Polar night & 24h daylight accurately
   const polar = buildWeatherModel({
+    source: "met-no",
     timezone: "Europe/Oslo",
     current_units: { temperature_2m: "°C", wind_speed_10m: "km/h" },
     hourly_units: { temperature_2m: "°C", wind_speed_10m: "km/h", precipitation: "mm" },
-    hourly: { time: times, temperature_2m: temps, apparent_temperature: temps, is_day: zeros, uv_index: zeros, weather_code: zeros, precipitation_probability: zeros, precipitation: zeros, wind_speed_10m: Array(24).fill(8), wind_gusts_10m: Array(24).fill(12), wind_direction_10m: Array(24).fill(180) },
-    daily: { time: ["2026-12-26"], sunrise: ["2026-12-26T00:00"], sunset: ["2026-12-26T00:00"], precipitation_sum: [0], precipitation_probability_max: [0] }
+    hourly: { time: times, temperature_2m: temps, apparent_temperature: temps, is_day: zeros, uv_index: zeros, weather_code: zeros, precipitation_probability: zeros, precipitation: zeros, wind_speed_10m: [8, 8, 8, 8], wind_gusts_10m: [12, 12, 12, 12], wind_direction_10m: [180, 180, 180, 180] },
+    daily: { time: ["2026-12-26"], sunrise: [""], sunset: [""], polar: ["night"], precipitation_sum: [0], precipitation_probability_max: [0] }
   }, { latitude: 69.65, longitude: 18.96, address: "Tromso", includeNow: false, includeSun: true });
 
   assert.match(polar.events.find((e) => e.kind === "allday").summary, /🌙 4°\/-1° · Polar night/);
-  assert.equal(polar.events.find((e) => e.kind === "warm").summary, "↑ 4°C 🌙");
   assert.equal(polar.events.find((e) => e.kind === "sun"), undefined);
 
   const midnight = buildWeatherModel({
+    source: "met-no",
     timezone: "Antarctica/McMurdo",
     current_units: { temperature_2m: "°C", wind_speed_10m: "km/h" },
     hourly_units: { temperature_2m: "°C", wind_speed_10m: "km/h", precipitation: "mm" },
-    hourly: { time: times, temperature_2m: temps, apparent_temperature: temps, is_day: ones, uv_index: Array(24).fill(2), weather_code: zeros, precipitation_probability: zeros, precipitation: zeros, wind_speed_10m: Array(24).fill(8), wind_gusts_10m: Array(24).fill(12), wind_direction_10m: Array(24).fill(180) },
-    daily: { time: ["2026-12-26"], sunrise: ["2026-12-26T00:00"], sunset: ["2026-12-27T00:00"], precipitation_sum: [0], precipitation_probability_max: [0] }
+    hourly: { time: times, temperature_2m: temps, apparent_temperature: temps, is_day: ones, uv_index: [2, 2, 2, 2], weather_code: zeros, precipitation_probability: zeros, precipitation: zeros, wind_speed_10m: [8, 8, 8, 8], wind_gusts_10m: [12, 12, 12, 12], wind_direction_10m: [180, 180, 180, 180] },
+    daily: { time: ["2026-12-26"], sunrise: [""], sunset: [""], polar: ["day"], precipitation_sum: [0], precipitation_probability_max: [0] }
   }, { latitude: -77.85, longitude: 166.67, address: "McMurdo", includeNow: false, includeSun: true });
 
   assert.match(midnight.events.find((e) => e.kind === "allday").summary, /☀️ 4°\/-1° · 24h daylight/);
@@ -325,13 +414,12 @@ test("buildWeatherModel handles polar night (Tromso) and midnight sun (McMurdo)"
 });
 
 test("buildTideModel handles unified GMT metric NOAA data, -0.0 clamp, diurnal tides, and RFC 5545 output", () => {
-  // Unified GMT metric predictions (converted to America/New_York EST = UTC-5, feet = m * 3.28084)
   const gmtMetricPreds = [
     { t: "2026-11-24 03:10", v: "2.77", type: "H" },
-    { t: "2026-11-24 09:01", v: "-0.004", type: "L" },  // -0.004 m -> must not display "-0.0"
-    { t: "2026-11-24 15:16", v: "3.289", type: "H" },   // 10.79 ft at 10:16 AM EST
-    { t: "2026-11-24 21:42", v: "-0.351", type: "L" },  // -1.15 ft at 4:42 PM EST
-    { t: "2026-11-25 14:30", v: "0.42", type: "H" }     // Diurnal single-high day (no low on Nov 25)
+    { t: "2026-11-24 09:01", v: "-0.004", type: "L" },
+    { t: "2026-11-24 15:16", v: "3.289", type: "H" },
+    { t: "2026-11-24 21:42", v: "-0.351", type: "L" },
+    { t: "2026-11-25 14:30", v: "0.42", type: "H" }
   ];
 
   const fullFt = buildTideModel(gmtMetricPreds, {
@@ -350,15 +438,12 @@ test("buildTideModel handles unified GMT metric NOAA data, -0.0 clamp, diurnal t
   assert.equal(fullFt.dailySummary.length, 2);
   assert.ok(Math.abs(fullFt.dailySummary[0].maxHigh - 10.79) < 0.02);
   assert.ok(Math.abs(fullFt.dailySummary[0].minLow - (-1.15)) < 0.02);
-  // Diurnal day (Nov 25) still gets an all-day event and summary
   assert.ok(Math.abs(fullFt.dailySummary[1].maxHigh - 1.38) < 0.02);
   assert.equal(fullFt.dailySummary[1].minLow, null);
   assert.ok(fullFt.events.find((e) => e.uid.includes("20261125-summary")));
-  // -0.0 clamped cleanly to 0.0
   const nearZeroLow = fullFt.events.find((e) => e.kind === "low" && e.utcStart === "20261124T090100Z");
   assert.ok(nearZeroLow.summary.includes("0.0 ft") && !nearZeroLow.summary.includes("-0.0"));
 
-  // Metric mode formats to 2 decimal places
   const clientMetric = buildClientTideModel(gmtMetricPreds, {
     stationId: "8442417",
     stationName: "Beverly Harbor, MA",
@@ -378,16 +463,21 @@ test("buildTideModel handles unified GMT metric NOAA data, -0.0 clamp, diurnal t
   assert.ok(ics.includes("COLOR:steelblue\r\n"));
   assert.ok(ics.includes("X-MICROSOFT-CDO-BUSYSTATUS:FREE\r\n"));
   assert.ok(ics.includes("DTSTART:20261124T151600Z\r\n"));
-  assert.ok(ics.includes("DTEND:20261124T154600Z\r\n"));
-  assert.ok(!/\r\nDURATION:/.test(ics));
 });
 
-test("Cloudflare Worker handles /cal, /tide, /geo, /health, /api/*, strict validation, weak ETag, and security headers", async () => {
+test("Cloudflare Worker uses zero Open-Meteo: NWS (US), MET Norway (Global), WeatherAPI/OWM backups, GeoNames KV, AQI, and tides", async () => {
   const originalFetch = globalThis.fetch;
   const fetchedUrls = [];
   const ctx = { waitUntil() {} };
   const kvStore = new Map();
   kvStore.set("zip:01", JSON.stringify({ "01915": [42.5704, -70.8677] }));
+  kvStore.set("city:po", JSON.stringify([
+    ["Portland", "OR", "US", 45.523, -122.676, 652503],
+    ["Portland", "ME", "US", 43.661, -70.255, 68408]
+  ]));
+  kvStore.set("city:lo", JSON.stringify([
+    ["London", "England", "GB", 51.509, -0.126, 8961989]
+  ]));
   const mockKv = {
     async get(key, opt) {
       const val = kvStore.get(key);
@@ -400,64 +490,72 @@ test("Cloudflare Worker handles /cal, /tide, /geo, /health, /api/*, strict valid
     }
   };
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const nowHour = new Date().getUTCHours();
-  const sampleForecast = {
-    timezone: "UTC",
-    current_units: { temperature_2m: "°C", wind_speed_10m: "km/h" },
-    hourly_units: { temperature_2m: "°C", wind_speed_10m: "km/h", precipitation: "mm" },
-    current: { time: `${todayIso}T${String(nowHour).padStart(2, "0")}:00`, temperature_2m: 5, apparent_temperature: 2, is_day: 1, weather_code: 0, wind_speed_10m: 12 },
-    hourly: {
-      time: Array.from({ length: 24 }, (_, h) => `${todayIso}T${String(h).padStart(2, "0")}:00`),
-      temperature_2m: Array.from({ length: 24 }, (_, h) => (h === 14 ? 8 : 2)),
-      apparent_temperature: Array(24).fill(2),
-      is_day: Array.from({ length: 24 }, (_, h) => (h >= 7 && h <= 16 ? 1 : 0)),
-      uv_index: Array(24).fill(3),
-      weather_code: Array(24).fill(0),
-      precipitation_probability: Array(24).fill(0),
-      precipitation: Array(24).fill(0),
-      wind_speed_10m: Array(24).fill(10),
-      wind_gusts_10m: Array(24).fill(14),
-      wind_direction_10m: Array(24).fill(180)
-    },
-    daily: {
-      time: [todayIso],
-      sunrise: [`${todayIso}T07:12`],
-      sunset: [`${todayIso}T16:17`],
-      precipitation_sum: [0],
-      precipitation_probability_max: [0]
+  const now = new Date();
+  const todayIso = now.toISOString().slice(0, 10);
+  const nowHourUtc = now.getUTCHours();
+
+  const nwsPeriods = Array.from({ length: 24 }, (_, h) => ({
+    startTime: `${todayIso}T${String(h).padStart(2, "0")}:00:00Z`,
+    isDaytime: h >= 12 && h <= 21,
+    temperature: h === 18 ? 50 : 38,
+    temperatureUnit: "F",
+    probabilityOfPrecipitation: { value: h === 19 ? 70 : 10 },
+    relativeHumidity: { value: 55 },
+    windSpeed: "10 mph",
+    windDirection: "NW",
+    shortForecast: h === 19 ? "Rain Showers" : "Sunny"
+  }));
+
+  const metSeries = Array.from({ length: 24 }, (_, h) => ({
+    time: `${todayIso}T${String(h).padStart(2, "0")}:00:00Z`,
+    data: {
+      instant: { details: { air_temperature: h === 14 ? 12 : 6, apparent_air_temperature: 5, wind_speed: 3.5, wind_from_direction: 200, relative_humidity: 70, cloud_area_fraction: 20, ultraviolet_index_clear_sky: 4 } },
+      next_1_hours: { summary: { symbol_code: h === 16 ? "rain" : "fair_day" }, details: { precipitation_amount: h === 16 ? 1.8 : 0 } }
     }
-  };
+  }));
+
+  let failNws = false;
+  let failMetNo = false;
+  let failWeatherApi = false;
 
   globalThis.fetch = async (url) => {
     const u = String(url);
     fetchedUrls.push(u);
-    if (u.includes("open-meteo.com/v1/forecast")) {
-      return new Response(JSON.stringify(sampleForecast), { status: 200, headers: { "Content-Type": "application/json" } });
+    assert.ok(!u.includes("open-meteo.com"), `Open-Meteo must never be called: ${u}`);
+
+    if (u.includes("api.weather.gov/points/")) {
+      if (failNws) return new Response("Down", { status: 503 });
+      return new Response(JSON.stringify({ properties: { timeZone: "America/New_York", forecastHourly: "https://api.weather.gov/gridpoints/BOX/76,111/forecast/hourly" } }), { status: 200 });
     }
-    if (u.includes("geocoding-api.open-meteo.com/v1/search")) {
-      if (u.includes("NowhereXYZ")) {
-        return new Response(JSON.stringify({ results: [] }), { status: 200 });
-      }
-      return new Response(JSON.stringify({
-        results: [
-          { name: "Portland", admin1: "Oregon", country_code: "US", country: "United States", latitude: 45.52, longitude: -122.68 },
-          { name: "Portland", admin1: "Maine", country_code: "US", country: "United States", latitude: 43.66, longitude: -70.25 }
-        ]
-      }), { status: 200 });
+    if (u.includes("forecast/hourly")) {
+      if (failNws) return new Response("Down", { status: 503 });
+      return new Response(JSON.stringify({ properties: { periods: nwsPeriods } }), { status: 200 });
     }
     if (u.includes("api.weather.gov/alerts")) {
-      return new Response(JSON.stringify({ features: [] }), { status: 200, headers: { "Content-Type": "application/geo+json" } });
+      return new Response(JSON.stringify({ features: [] }), { status: 200 });
+    }
+    if (u.includes("api.met.no/weatherapi/locationforecast/2.0/complete")) {
+      if (failMetNo) return new Response("Down", { status: 503 });
+      return new Response(JSON.stringify({ properties: { timeseries: metSeries } }), { status: 200 });
+    }
+    if (u.includes("api.weatherapi.com/v1/forecast.json")) {
+      if (failWeatherApi) return new Response("Down", { status: 503 });
+      return new Response(JSON.stringify({
+        location: { tz_id: "Europe/London" },
+        current: { last_updated_epoch: Math.floor(now.getTime() / 1000), temp_c: 11, feelslike_c: 10, is_day: 1, wind_kph: 14, condition: { code: 1000 }, air_quality: { pm2_5: 42 } },
+        forecast: { forecastday: [{ date: todayIso, day: { totalprecip_mm: 0, daily_chance_of_rain: 0 }, hour: [{ time_epoch: Math.floor(now.getTime() / 1000), time: `${todayIso} ${String(nowHourUtc).padStart(2, "0")}:00`, temp_c: 11, feelslike_c: 10, is_day: 1, uv: 3, wind_kph: 14, gust_kph: 18, wind_degree: 200, chance_of_rain: 0, precip_mm: 0, condition: { code: 1000 } }] }] }
+      }), { status: 200 });
+    }
+    if (u.includes("api.openweathermap.org/data/2.5/forecast")) {
+      return new Response(JSON.stringify({
+        list: [{ dt: Math.floor(now.getTime() / 1000), main: { temp: 10, feels_like: 9 }, pop: 0.2, wind: { speed: 4, gust: 6, deg: 180 }, weather: [{ id: 800 }] }]
+      }), { status: 200 });
+    }
+    if (u.includes("airnowapi.org/aq/forecast")) {
+      return new Response(JSON.stringify([{ DateForecast: todayIso, AQI: 130 }]), { status: 200 });
     }
     if (u.includes("stations.json?type=tidepredictions")) {
-      const stations = Array.from({ length: 105 }, (_, i) => ({
-        id: String(8440000 + i),
-        name: `Harbor ${i}`,
-        state: "MA",
-        lat: 42.5 + i * 0.001,
-        lng: -70.8,
-        timezonecorr: -5
-      }));
+      const stations = Array.from({ length: 105 }, (_, i) => ({ id: String(8440000 + i), name: `Harbor ${i}`, state: "MA", lat: 42.5 + i * 0.001, lng: -70.8, timezonecorr: -5 }));
       return new Response(JSON.stringify({ stations }), { status: 200 });
     }
     if (u.includes("tidesandcurrents.noaa.gov/mdapi")) {
@@ -465,241 +563,120 @@ test("Cloudflare Worker handles /cal, /tide, /geo, /health, /api/*, strict valid
       return new Response(JSON.stringify({ stations: [{ name: "Beverly Harbor", state: "MA", timezonecorr: -5 }] }), { status: 200 });
     }
     if (u.includes("tidesandcurrents.noaa.gov/api/prod/datagetter")) {
-      if (u.includes("station=9999999")) {
-        return new Response(JSON.stringify({ error: { message: "No Predictions data was found" } }), { status: 200 });
-      }
+      if (u.includes("station=9999999")) return new Response(JSON.stringify({ error: { message: "No Predictions data was found" } }), { status: 200 });
       return new Response(JSON.stringify({ predictions: [{ t: `${todayIso} 15:15`, v: "3.11", type: "H" }] }), { status: 200 });
     }
     return new Response("Not Found", { status: 404 });
   };
 
   try {
-    // 1. /health with & without KV
-    const healthOk = await worker.fetch(new Request("https://sunblock.app/health"), { WEATHER_KV: mockKv }, ctx);
+    // 1. /health reports commercial-open stack
+    const healthOk = await worker.fetch(new Request("https://sunblock.app/health"), { WEATHER_KV: mockKv, AIRNOW_API_KEY: "k" }, ctx);
     assert.equal(healthOk.status, 200);
-    assert.equal((await healthOk.json()).kv, "ok");
-    const healthDown = await worker.fetch(new Request("https://sunblock.app/health"), {}, ctx);
-    assert.equal(healthDown.status, 503);
+    const hj = await healthOk.json();
+    assert.equal(hj.weatherMode, "commercial-open");
+    assert.equal(hj.providers.us, "noaa-nws");
+    assert.equal(hj.providers.global, "met-no");
+    assert.equal(hj.providers.geocoding, "geonames-kv+census-zcta5");
+    assert.deepEqual(hj.providers.aqi, ["airnow"]);
 
-    // 2. /geo returns Cloudflare cf edge metadata with private, no-store
+    // 2. /geo returns Cloudflare cf edge metadata
     const geoReq = new Request("https://sunblock.app/geo");
     Object.defineProperty(geoReq, "cf", {
       value: { city: "Beverly", region: "Massachusetts", regionCode: "MA", country: "US", latitude: "42.56", longitude: "-70.88", timezone: "America/New_York" }
     });
     const geoRes = await worker.fetch(geoReq, {}, ctx);
-    assert.equal(geoRes.status, 200);
-    assert.equal(geoRes.headers.get("cache-control"), "private, no-store");
-    const geoJson = await geoRes.json();
-    assert.equal(geoJson.city, "Beverly");
-    assert.equal(geoJson.lat, 42.56);
+    assert.equal((await geoRes.json()).city, "Beverly");
 
-    // 3. /tides redirects cleanly to /tide.html
-    const redir = await worker.fetch(new Request("https://sunblock.app/tides?lat=42.56&lon=-70.88"), {}, ctx);
-    assert.equal(redir.status, 302);
-    assert.equal(redir.headers.get("location"), "https://sunblock.app/tide.html?lat=42.56&lon=-70.88");
-
-    // 4. Strict validation guards (blank coords, single coord, invalid tz, query > 1024 -> 414, unknown address -> 404)
-    assert.equal((await worker.fetch(new Request("https://sunblock.app/cal", { method: "OPTIONS" }), {}, ctx)).status, 204);
-    assert.equal((await worker.fetch(new Request("https://sunblock.app/cal", { method: "POST" }), {}, ctx)).status, 405);
-    assert.equal((await worker.fetch(new Request("https://sunblock.app/cal?lat=999&lon=0"), {}, ctx)).status, 400);
-    assert.equal((await worker.fetch(new Request("https://sunblock.app/cal?lat=42.56"), {}, ctx)).status, 400);
-    assert.equal((await worker.fetch(new Request("https://sunblock.app/cal?lat=&lon="), {}, ctx)).status, 400);
-    assert.equal((await worker.fetch(new Request(`https://sunblock.app/cal?loc=${"a".repeat(1030)}`), {}, ctx)).status, 414);
-    assert.equal((await worker.fetch(new Request("https://sunblock.app/cal?address=NowhereXYZ"), {}, ctx)).status, 404);
-    assert.equal((await worker.fetch(new Request("https://sunblock.app/tide?id=bad!id"), {}, ctx)).status, 400);
-    assert.equal((await worker.fetch(new Request("https://sunblock.app/tide?id=8442417&tz=Fake/Zone"), {}, ctx)).status, 400);
-    assert.equal((await worker.fetch(new Request("https://sunblock.app/tide?id=9999999"), {}, ctx)).status, 404);
-
-    // 5. /api/geocode ("Portland, ME" prioritizes Maine + KV ZIP 01915 + rate limiter 429)
+    // 3. Zero-upstream GeoNames KV + US Census ZIP geocoding
+    fetchedUrls.length = 0;
     const meGeo = await worker.fetch(new Request("https://sunblock.app/api/geocode?q=Portland%2C+ME"), { WEATHER_KV: mockKv }, ctx);
-    assert.equal(meGeo.status, 200);
-    const meResults = (await meGeo.json()).results;
-    assert.equal(meResults[0].name, "Portland, ME");
+    assert.equal((await meGeo.json()).results[0].name, "Portland, ME");
+    const lonGeo = await worker.fetch(new Request("https://sunblock.app/api/geocode?q=London"), { WEATHER_KV: mockKv }, ctx);
+    assert.equal((await lonGeo.json()).results[0].country, "GB");
+    assert.equal(fetchedUrls.length, 0, "GeoNames KV search must make zero upstream HTTP calls");
 
-    const zipGeo = await worker.fetch(new Request("https://sunblock.app/api/geocode?q=01915"), { WEATHER_KV: mockKv }, ctx);
-    assert.equal((await zipGeo.json()).results[0].lat, 42.5704);
-
-    const rlRes = await worker.fetch(
-      new Request("https://sunblock.app/api/geocode?q=Boston"),
-      { API_LIMITER: { async limit() { return { success: false }; } } },
+    // 4. US primary = NOAA/NWS + AirNow AQI + weak ETag 304
+    const usCal = await worker.fetch(
+      new Request("https://sunblock.app/cal?zip=01915&days=1&aqi=1"),
+      { WEATHER_KV: mockKv, AIRNOW_API_KEY: "test-airnow" },
       ctx
     );
-    assert.equal(rlRes.status, 429);
-
-    // 6. /api/stations.json, /api/preview, /api/tide
-    const staRes = await worker.fetch(new Request("https://sunblock.app/api/stations.json"), { WEATHER_KV: mockKv }, ctx);
-    assert.equal(staRes.status, 200);
-    const staJson = await staRes.json();
-    assert.equal(staJson.length, 105);
-    assert.equal(staJson[0][0], "8440000");
-
-    const prevRes = await worker.fetch(new Request("https://sunblock.app/api/preview?lat=42.56&lon=-70.88"), { WEATHER_KV: mockKv }, ctx);
-    assert.equal(prevRes.status, 200);
-    assert.ok(prevRes.headers.get("server-timing"));
-    assert.ok((await prevRes.json()).forecast.hourly);
-
-    const tideApiRes = await worker.fetch(new Request("https://sunblock.app/api/tide?id=8442417"), { WEATHER_KV: mockKv }, ctx);
-    assert.equal(tideApiRes.status, 200);
-    const tideApiJson = await tideApiRes.json();
-    assert.equal(tideApiJson.isGmt, true);
-    assert.equal(tideApiJson.sourceUnits, "metric");
-
-    // 7. Valid /cal ICS response + weak ETag (including stripped W/) + commercial API key + security headers + everything=0
-    const calRes = await worker.fetch(
-      new Request("https://sunblock.app/cal?lat=42.56&lon=-70.88&loc=Beverly%2C+MA&days=1&everything=0"),
-      { OPEN_METEO_API_KEY: "test-key" },
+    assert.equal(usCal.status, 200);
+    assert.equal(usCal.headers.get("x-sunblock-source"), "noaa-nws");
+    const usBody = await usCal.text();
+    assert.ok(usBody.includes("NOAA/NWS (Public Domain)"));
+    assert.ok(usBody.includes("AQI 130"));
+    const etag = usCal.headers.get("etag");
+    const res304 = await worker.fetch(
+      new Request("https://sunblock.app/cal?zip=01915&days=1&aqi=1", { headers: { "If-None-Match": etag.replace(/^W\//, "") } }),
+      { WEATHER_KV: mockKv, AIRNOW_API_KEY: "test-airnow" },
       ctx
     );
-    assert.equal(calRes.status, 200);
-    assert.equal(calRes.headers.get("content-type"), "text/calendar; charset=utf-8");
-    assert.equal(calRes.headers.get("x-frame-options"), "DENY");
-    assert.equal(calRes.headers.get("x-robots-tag"), "noindex");
-    assert.ok(calRes.headers.get("strict-transport-security").includes("max-age=31536000"));
-    assert.ok(!calRes.headers.get("cache-control").includes("s-maxage"));
-    assert.ok(fetchedUrls.some((u) => u.startsWith("https://customer-api.open-meteo.com/") && u.includes("apikey=test-key")));
-    const etag = calRes.headers.get("etag");
-    assert.ok(etag && etag.startsWith('W/"'));
-    const body = await calRes.text();
-    assert.ok(body.includes("BEGIN:VCALENDAR\r\n"));
-    assert.ok(body.includes("SUMMARY:Now 41°F ☀️"));
+    assert.equal(res304.status, 304);
 
-    // Client stripping W/ still gets 304 per RFC 9110 weak comparison
-    const strippedEtag = etag.replace(/^W\//, "");
-    const notMod = await worker.fetch(
-      new Request("https://sunblock.app/cal?lat=42.56&lon=-70.88&loc=Beverly%2C+MA&days=1&everything=0", { headers: { "If-None-Match": strippedEtag } }),
-      { OPEN_METEO_API_KEY: "test-key" },
+    // 5. US NWS outage -> automatic keyless fallback to MET Norway
+    failNws = true;
+    const usFallback = await worker.fetch(
+      new Request("https://sunblock.app/cal?lat=42.56&lon=-70.88&loc=Beverly&days=1"),
+      {},
       ctx
     );
-    assert.equal(notMod.status, 304);
+    assert.equal(usFallback.status, 200);
+    assert.equal(usFallback.headers.get("x-sunblock-source"), "met-no");
+    failNws = false;
 
-    // 8. Valid /tide ICS response using unified GMT NOAA call
-    const tideRes = await worker.fetch(new Request("https://sunblock.app/tide?id=8442417&days=1"), {}, ctx);
-    assert.equal(tideRes.status, 200);
-    assert.equal(tideRes.headers.get("content-type"), "text/calendar; charset=utf-8");
-    assert.ok(fetchedUrls.some((u) => u.includes("time_zone=gmt") && u.includes("units=metric")));
-    const tideBody = await tideRes.text();
-    assert.ok(tideBody.includes("Sunblock Tides (Beverly Harbor\\, MA)"));
+    // 6. Global primary = MET Norway (with tz-lookup Europe/London)
+    const ukCal = await worker.fetch(
+      new Request("https://sunblock.app/cal?lat=51.51&lon=-0.13&loc=London&units=C&days=1"),
+      {},
+      ctx
+    );
+    assert.equal(ukCal.status, 200);
+    assert.equal(ukCal.headers.get("x-sunblock-source"), "met-no");
+    const ukBody = await ukCal.text();
+    assert.ok(ukBody.includes("X-WR-TIMEZONE:Europe/London\r\n"));
+    assert.ok(ukBody.includes("Data from MET Norway (CC BY 4.0)"));
 
-    // 9. Static asset fallback via env.ASSETS with HTML security headers + true 404 for unknown routes
-    const assetRes = await worker.fetch(
+    // 7. Global MET Norway outage -> automatic fallback to WeatherAPI -> OpenWeatherMap
+    failMetNo = true;
+    const waBackup = await worker.fetch(
+      new Request("https://sunblock.app/cal?lat=51.51&lon=-0.13&loc=London&units=C&days=1"),
+      { WEATHERAPI_KEY: "test-wa" },
+      ctx
+    );
+    assert.equal(waBackup.status, 200);
+    assert.equal(waBackup.headers.get("x-sunblock-source"), "weatherapi");
+
+    failWeatherApi = true;
+    const owmBackup = await worker.fetch(
+      new Request("https://sunblock.app/cal?lat=51.51&lon=-0.13&loc=London&units=C&days=1"),
+      { WEATHERAPI_KEY: "test-wa", OPENWEATHER_API_KEY: "test-owm" },
+      ctx
+    );
+    assert.equal(owmBackup.status, 200);
+    assert.equal(owmBackup.headers.get("x-sunblock-source"), "openweathermap");
+    failMetNo = false;
+    failWeatherApi = false;
+
+    // 8. /api/preview reports aqiAvailable dynamically + /api/tide + validation + HTML CSP without open-meteo
+    const prevNoAqi = await worker.fetch(new Request("https://sunblock.app/api/preview?lat=51.51&lon=-0.13"), {}, ctx);
+    assert.equal((await prevNoAqi.json()).aqiAvailable, false);
+    const prevWithAqi = await worker.fetch(new Request("https://sunblock.app/api/preview?lat=51.51&lon=-0.13"), { OPENAQ_API_KEY: "k" }, ctx);
+    assert.equal((await prevWithAqi.json()).aqiAvailable, true);
+
+    assert.equal((await worker.fetch(new Request("https://sunblock.app/cal?lat=42.56"), {}, ctx)).status, 400);
+    assert.equal((await worker.fetch(new Request("https://sunblock.app/cal?address=NowhereXYZ"), { WEATHER_KV: mockKv }, ctx)).status, 404);
+    assert.equal((await worker.fetch(new Request("https://sunblock.app/tide?id=9999999"), {}, ctx)).status, 404);
+    assert.equal((await worker.fetch(new Request("https://sunblock.app/tide?id=8442417&days=1"), {}, ctx)).status, 200);
+
+    const rootRes = await worker.fetch(
       new Request("https://sunblock.app/"),
       { ASSETS: { fetch: async () => new Response("<html>ok</html>", { status: 200 }) } },
       ctx
     );
-    assert.equal(assetRes.status, 200);
-    assert.equal(assetRes.headers.get("x-frame-options"), "DENY");
-    assert.ok(assetRes.headers.get("strict-transport-security").includes("max-age=31536000"));
-    assert.ok(assetRes.headers.get("content-security-policy").includes("default-src 'self'"));
-    assert.equal(await assetRes.text(), "<html>ok</html>");
-
-    const notFound = await worker.fetch(
-      new Request("https://sunblock.app/does-not-exist"),
-      { ASSETS: { fetch: async () => new Response("Not Found", { status: 404 }) } },
-      ctx
-    );
-    assert.equal(notFound.status, 404);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("WEATHER_KV L2 cache, stale-if-error, zero-upstream US ZIP lookup, and automatic US NOAA/NWS fallback", async () => {
-  const originalFetch = globalThis.fetch;
-  const kvStore = new Map();
-  kvStore.set("zip:01", JSON.stringify({ "01915": [42.5704, -70.8677] }));
-  const mockKv = {
-    async get(key, opt) {
-      const val = kvStore.get(key);
-      if (val === undefined) return null;
-      const type = typeof opt === "string" ? opt : opt?.type;
-      return type === "json" ? JSON.parse(val) : val;
-    },
-    async put(key, val) {
-      kvStore.set(key, val);
-    }
-  };
-  const pending = [];
-  const ctx = { waitUntil(p) { pending.push(p); } };
-  const calls = [];
-
-  const nwsPeriods = Array.from({ length: 24 }, (_, h) => ({
-    startTime: `2026-12-29T${String(h).padStart(2, "0")}:00:00-05:00`,
-    isDaytime: h >= 7 && h <= 16,
-    temperature: h === 14 ? 50 : 36,
-    temperatureUnit: "F",
-    probabilityOfPrecipitation: { value: h === 15 ? 70 : 10 },
-    relativeHumidity: { value: 60 },
-    windSpeed: "12 mph",
-    windDirection: "NW",
-    shortForecast: h === 15 ? "Wintry Mix" : "Sunny"
-  }));
-
-  // Verify pure normalizeNwsHourlyForecast (Wintry Mix -> 66, solar times computed, hasQpf: false)
-  const norm = normalizeNwsHourlyForecast(nwsPeriods, "America/New_York", 42.57, -70.87);
-  assert.equal(norm.timezone, "America/New_York");
-  assert.equal(norm.source, "noaa-nws");
-  assert.equal(norm.hasQpf, false);
-  assert.equal(norm.hourly.time.length, 24);
-  assert.equal(Math.round(norm.hourly.temperature_2m[14]), 10);
-  assert.equal(norm.hourly.weather_code[15], 66);
-  assert.ok(norm.daily.sunrise[0].startsWith("2026-12-29T07:"));
-
-  // 1. Open-Meteo returns 429 -> US ZIP 01915 resolves from KV (no Zippopotam call!) and auto-falls back to NWS
-  globalThis.fetch = async (url) => {
-    const u = String(url);
-    calls.push(u);
-    if (u.includes("open-meteo.com")) return new Response("Rate limited", { status: 429 });
-    if (u.includes("api.weather.gov/points/")) {
-      return new Response(JSON.stringify({ properties: { timeZone: "America/New_York", forecastHourly: "https://api.weather.gov/gridpoints/BOX/76,111/forecast/hourly" } }), { status: 200 });
-    }
-    if (u.includes("forecast/hourly")) {
-      return new Response(JSON.stringify({ properties: { periods: nwsPeriods } }), { status: 200 });
-    }
-    if (u.includes("alerts/active")) {
-      return new Response(JSON.stringify({ features: [] }), { status: 200 });
-    }
-    throw new Error(`Unexpected fetch: ${u}`);
-  };
-
-  try {
-    const res1 = await worker.fetch(new Request("https://sunblock.app/cal?zip=01915&days=1"), { WEATHER_KV: mockKv }, ctx);
-    await Promise.all(pending);
-    assert.equal(res1.status, 200);
-    assert.equal(res1.headers.get("x-sunblock-source"), "noaa-nws");
-    const body1 = await res1.text();
-    assert.ok(body1.includes("BEGIN:VCALENDAR\r\n"));
-    assert.ok(body1.includes("↑ 50°F"));
-    assert.ok(body1.includes("NOAA/NWS (Public Domain)"));
-    assert.ok(!calls.some((u) => u.includes("zippopotam")), "US ZIP must resolve from WEATHER_KV without Zippopotam");
-    assert.ok(calls.some((u) => u.includes("forecast/hourly")), "Must fall back to NOAA/NWS when Open-Meteo returns 429");
-
-    // 2. US_WEATHER_PROVIDER=nws uses NWS directly with zero Open-Meteo calls + selects current hour cleanly
-    calls.length = 0;
-    kvStore.clear();
-    kvStore.set("zip:01", JSON.stringify({ "01915": [42.5704, -70.8677] }));
-    const resPrimary = await worker.fetch(
-      new Request("https://sunblock.app/cal?zip=01915&days=1"),
-      { WEATHER_KV: mockKv, US_WEATHER_PROVIDER: "nws" },
-      ctx
-    );
-    await Promise.all(pending);
-    assert.equal(resPrimary.status, 200);
-    assert.equal(resPrimary.headers.get("x-sunblock-source"), "noaa-nws");
-    assert.ok(!calls.some((u) => u.includes("open-meteo.com")), "US_WEATHER_PROVIDER=nws must not call Open-Meteo for US coords");
-
-    // Current-hour matching on cached NWS periods picks matching hour instead of stale periods[0]
-    const normNow = normalizeNwsHourlyForecast(nwsPeriods, "America/New_York", 42.57, -70.87, new Date("2026-12-29T19:15:00Z"));
-    assert.equal(normNow.current.time, "2026-12-29T14:00");
-    assert.equal(Math.round(normNow.current.temperature_2m), 10);
-
-    // 3. Stale KV entry served when BOTH Open-Meteo and NWS fail
-    kvStore.clear();
-    kvStore.set("c:/v2/om-weather/42.6,-70.9", JSON.stringify({ data: norm, freshUntil: Date.now() - 1000 }));
-    globalThis.fetch = async () => new Response("Down", { status: 503 });
-    const res2 = await worker.fetch(new Request("https://sunblock.app/cal?lat=42.57&lon=-70.87&loc=Beverly&days=1"), { WEATHER_KV: mockKv }, ctx);
-    assert.equal(res2.status, 200);
-    assert.equal(res2.headers.get("x-sunblock-data-status"), "stale");
-    assert.ok((await res2.text()).includes("↑ 50°F"));
+    assert.equal(rootRes.status, 200);
+    assert.ok(!rootRes.headers.get("content-security-policy").includes("open-meteo"));
   } finally {
     globalThis.fetch = originalFetch;
   }

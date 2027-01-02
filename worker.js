@@ -1,7 +1,12 @@
-// Sunblock Cloudflare Worker — production 10k+ user edge router.
-// Features: Cloudflare Tiered Workers Cache (request collapsing + native SWR/SIE),
-// isolate single-flight coalescing, KV-write-disciplined L2 stale backup, 33,791 US Census
-// ZIPs in KV, unified GMT NOAA tides, US NOAA/NWS fallback, /geo (request.cf), /api/*, /health.
+// Sunblock Cloudflare Worker — commercial-ready 10k+ user edge router (zero Open-Meteo).
+// Weather chain:
+//   US:     NOAA/NWS (Public Domain) -> MET Norway (CC BY 4.0) -> WeatherAPI -> OpenWeatherMap -> KV stale
+//   Global: MET Norway (CC BY 4.0)   -> WeatherAPI -> OpenWeatherMap -> KV stale
+// Geocoding: 33,791 US Census ZCTA5 ZIPs + 70,267 GeoNames cities5000 in WEATHER_KV -> GeoNames/WeatherAPI/OWM backups
+// Tides:     Unified GMT NOAA CO-OPS (Public Domain)
+// AQI:       EPA AirNow (US) / OpenAQ v3 (Global) / WeatherAPI (when configured)
+
+import tzlookup from "@photostructure/tz-lookup";
 
 import {
   buildTideModel,
@@ -21,16 +26,24 @@ import {
 import {
   buildTideIcs,
   buildWeatherIcs,
-  normalizeNwsHourlyForecast
+  normalizeAirNowForecast,
+  normalizeMetNoForecast,
+  normalizeNwsHourlyForecast,
+  normalizeOpenWeatherForecast,
+  normalizeWeatherApiForecast,
+  pm25ToUsAqi
 } from "./server-ics.js";
 
-const WORKER_VERSION = "0.7.0";
+const WORKER_VERSION = "0.8.0";
 const FETCH_TIMEOUT_MS = 7000;
 const NWS_TIMEOUT_MS = 3500;
 
 const CAL_TTL_SEC = 900;             // 15 min feed cache
-const WEATHER_TTL_SEC = 1800;        // 30 min fresh L1 weather
-const WEATHER_KV_WRITE_SEC = 7200;   // Write weather L2 KV at most once per 2h (cuts KV writes 4x)
+const NWS_TTL_SEC = 1800;            // 30 min fresh L1 NOAA/NWS weather
+const METNO_NORDIC_TTL_SEC = 3600;   // 1 hr Nordic MET Norway (ToS min 30 min)
+const METNO_WORLD_TTL_SEC = 10800;   // 3 hr non-Nordic MET Norway (ToS min 3 hr)
+const BACKUP_WEATHER_TTL_SEC = 3600; // 1 hr backup provider cache
+const WEATHER_KV_WRITE_SEC = 7200;   // Write weather L2 KV at most once per 2h
 const WEATHER_STALE_SEC = 21600;     // 6 hr global KV stale-if-error grace
 const AQI_TTL_SEC = 2700;            // 45 min L1-only AQI (0 KV writes)
 const NWS_ALERTS_TTL_SEC = 900;      // 15 min L1-only NWS alerts (0 KV writes)
@@ -44,10 +57,40 @@ const NEG_CACHE_SEC = 900;           // 15 min negative cache for invalid statio
 const OUTAGE_BACKOFF_SEC = 90;       // 90s L1 backoff when serving stale KV on upstream error
 
 const CAL_CACHE_CONTROL = `public, max-age=${CAL_TTL_SEC}, stale-while-revalidate=3600, stale-if-error=${WEATHER_STALE_SEC}`;
-const USER_AGENT = "SunblockApp/0.7 (+https://sunblock.app; cwm@cwmoriarty.com)";
+const USER_AGENT = "SunblockApp/0.8 (+https://sunblock.app; cwm@cwmoriarty.com)";
+const HTML_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.bigdatacloud.net https://www.google-analytics.com https://*.google-analytics.com https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
-// Isolate-local single-flight deduplicator storing plain resolved JSON data (never Response streams).
 const inFlightJson = new Map();
+const regionDisplayNames = typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
+  ? new Intl.DisplayNames(["en"], { type: "region" })
+  : null;
+
+function countryNameFor(code) {
+  const cc = String(code || "").toUpperCase();
+  if (!cc) return "";
+  try {
+    return regionDisplayNames?.of(cc) || cc;
+  } catch {
+    return cc;
+  }
+}
+
+function resolveTimeZone(lat, lon) {
+  try {
+    const tz = tzlookup(lat, lon);
+    return isValidTimeZone(tz) ? tz : "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+function isNordicCoordinates(lat, lon) {
+  return Number.isFinite(lat) && Number.isFinite(lon) && lat >= 55 && lat <= 72 && lon >= 4 && lon <= 32;
+}
+
+function hasAqiProvider(env) {
+  return Boolean(env?.AIRNOW_API_KEY || env?.OPENAQ_API_KEY || env?.WEATHERAPI_KEY);
+}
 
 function getDefaultCache() {
   return typeof caches !== "undefined" && caches.default ? caches.default : null;
@@ -136,8 +179,7 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT
     if (!res.ok) {
       let detail = "";
       try {
-        const snippet = (await res.text()).slice(0, 240);
-        detail = snippet;
+        detail = (await res.text()).slice(0, 240);
       } catch {
         res.body?.cancel?.();
       }
@@ -163,7 +205,6 @@ async function checkRateLimit(request, env, bucket) {
 }
 
 // 2-tier cache with single-flight coalescing, KV write discipline, negative caching, and outage backoff.
-// Returns { data, tier, isStale, staleAgeMs }.
 async function cachedJsonFetch(cacheKeyPath, ttlSec, env, ctx, fetcher, options = {}) {
   const {
     shouldCache = null,
@@ -179,7 +220,6 @@ async function cachedJsonFetch(cacheKeyPath, ttlSec, env, ctx, fetcher, options 
   const kv = useKv && env?.WEATHER_KV ? env.WEATHER_KV : null;
   const kvKey = `c:${cacheKeyPath}`;
 
-  // L1 per-POP cache
   if (cache && cacheReq) {
     const hit = await cache.match(cacheReq);
     if (hit) {
@@ -193,7 +233,6 @@ async function cachedJsonFetch(cacheKeyPath, ttlSec, env, ctx, fetcher, options 
     }
   }
 
-  // Coalesce concurrent misses within the same isolate
   if (inFlightJson.has(cacheKeyPath)) {
     return await inFlightJson.get(cacheKeyPath);
   }
@@ -232,7 +271,6 @@ async function cachedJsonFetch(cacheKeyPath, ttlSec, env, ctx, fetcher, options 
       if (staleData !== undefined) {
         const staleAgeMs = staleFetchedAt > 0 ? Math.max(0, Date.now() - staleFetchedAt) : 0;
         console.error(JSON.stringify({ event: "serving_kv_stale", key: kvKey, staleAgeSec: Math.round(staleAgeMs / 1000), error: err.message }));
-        // Backoff L1 write prevents outage stampede loop for 90 seconds
         if (cache && cacheReq) {
           safeWaitUntil(ctx, cache.put(cacheReq, new Response(JSON.stringify({ __sb: 1, stale: true, data: staleData, fetchedAt: staleFetchedAt }), {
             headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${OUTAGE_BACKOFF_SEC}` }
@@ -259,10 +297,9 @@ async function cachedJsonFetch(cacheKeyPath, ttlSec, env, ctx, fetcher, options 
           headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${ttlSec}` }
         })));
       }
-      // Write KV only when interval elapsed (reduces KV writes 4x on weather & eliminates 1 write/s storms)
       if (kv && (now - lastKvWrittenAt >= kvWriteIntervalSec * 1000)) {
         const kvTtl = Math.max(60, ttlSec + staleSec);
-        const jitterMs = Math.floor((Math.random() - 0.5) * ttlSec * 100); // ±5% jitter
+        const jitterMs = Math.floor((Math.random() - 0.5) * ttlSec * 100);
         const envelope = JSON.stringify({ data, fetchedAt: now, writtenAt: now, freshUntil: now + ttlSec * 1000 + jitterMs });
         safeWaitUntil(ctx, kv.put(kvKey, envelope, { expirationTtl: kvTtl }));
       }
@@ -278,22 +315,7 @@ async function cachedJsonFetch(cacheKeyPath, ttlSec, env, ctx, fetcher, options 
   return await run;
 }
 
-function openMeteoWeatherUrl(gridLat, gridLon, env) {
-  const apiKey = env?.OPEN_METEO_API_KEY;
-  const host = apiKey ? "https://customer-api.open-meteo.com" : "https://api.open-meteo.com";
-  const keyPart = apiKey ? `&apikey=${encodeURIComponent(apiKey)}` : "";
-  // Always request 14 days (1.0x Open-Meteo call weight; 10 hourly vars; precip totals derived from hourly).
-  return `${host}/v1/forecast?latitude=${gridLat}&longitude=${gridLon}&forecast_days=14&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,is_day,uv_index,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m&daily=sunrise,sunset&wind_speed_unit=kmh&precipitation_unit=mm&timezone=auto${keyPart}`;
-}
-
-function openMeteoAqiUrl(gridLat, gridLon, env) {
-  const apiKey = env?.OPEN_METEO_API_KEY;
-  const host = apiKey ? "https://customer-air-quality-api.open-meteo.com" : "https://air-quality-api.open-meteo.com";
-  const keyPart = apiKey ? `&apikey=${encodeURIComponent(apiKey)}` : "";
-  return `${host}/v1/air-quality?latitude=${gridLat}&longitude=${gridLon}&forecast_days=7&hourly=us_aqi,pm2_5&timezone=auto${keyPart}`;
-}
-
-// Public-domain US NOAA/NWS hourly forecast adapter (automatic fallback + opt-in commercial US mode).
+// 1. Primary US Weather: NOAA/NWS (Public Domain, keyless)
 async function fetchNwsMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx) {
   const nwsHeaders = { "User-Agent": USER_AGENT, Accept: "application/geo+json" };
   const ptRes = await cachedJsonFetch(
@@ -305,16 +327,15 @@ async function fetchNwsMetricForecast(gridLat, gridLon, exactLat, exactLon, env,
       try {
         const p = await fetchJsonWithTimeout(`https://api.weather.gov/points/${gridLat},${gridLon}`, { headers: nwsHeaders }, FETCH_TIMEOUT_MS);
         if (p?.properties?.forecastHourly) {
-          return { hourlyUrl: p.properties.forecastHourly, timeZone: p.properties.timeZone || "America/New_York" };
+          return { hourlyUrl: p.properties.forecastHourly, timeZone: p.properties.timeZone || resolveTimeZone(exactLat, exactLon) };
         }
       } catch (err) {
         if (err.status !== 404) throw err;
       }
-      // Coastal 0.1° rounding can snap offshore; retry once with exact 2-decimal coords
       if (exactLat !== gridLat || exactLon !== gridLon) {
         const p2 = await fetchJsonWithTimeout(`https://api.weather.gov/points/${exactLat},${exactLon}`, { headers: nwsHeaders }, FETCH_TIMEOUT_MS);
         if (p2?.properties?.forecastHourly) {
-          return { hourlyUrl: p2.properties.forecastHourly, timeZone: p2.properties.timeZone || "America/New_York" };
+          return { hourlyUrl: p2.properties.forecastHourly, timeZone: p2.properties.timeZone || resolveTimeZone(exactLat, exactLon) };
         }
       }
       const err = new Error("NWS point unavailable");
@@ -330,7 +351,7 @@ async function fetchNwsMetricForecast(gridLat, gridLon, exactLat, exactLon, env,
 
   const hourlyRes = await cachedJsonFetch(
     `/v1/nws-hourly/${gridLat},${gridLon}`,
-    WEATHER_TTL_SEC,
+    NWS_TTL_SEC,
     env,
     ctx,
     async () => {
@@ -349,6 +370,197 @@ async function fetchNwsMetricForecast(gridLat, gridLon, exactLat, exactLon, env,
     isStale: hourlyRes.isStale,
     staleAgeMs: hourlyRes.staleAgeMs
   };
+}
+
+// 2. Primary Global Weather & US Backup 1: MET Norway Locationforecast 2.0 (CC BY 4.0 / NLOD 2.0, commercial-safe, keyless)
+async function fetchMetNoMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx) {
+  const ttlSec = isNordicCoordinates(gridLat, gridLon) ? METNO_NORDIC_TTL_SEC : METNO_WORLD_TTL_SEC;
+  const tz = resolveTimeZone(exactLat, exactLon);
+
+  const rawRes = await cachedJsonFetch(
+    `/v2/metno-weather/${gridLat},${gridLon}`,
+    ttlSec,
+    env,
+    ctx,
+    async () => {
+      const url = `https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=${gridLat}&lon=${gridLon}`;
+      const data = await fetchJsonWithTimeout(url, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS);
+      if (!Array.isArray(data?.properties?.timeseries) || data.properties.timeseries.length === 0) {
+        throw new Error("Empty MET Norway timeseries");
+      }
+      return data;
+    },
+    { useKv: true, kvWriteIntervalSec: Math.max(WEATHER_KV_WRITE_SEC, ttlSec), staleSec: WEATHER_STALE_SEC }
+  );
+
+  return {
+    data: normalizeMetNoForecast(rawRes.data, exactLat, exactLon, tz),
+    tier: rawRes.tier,
+    isStale: rawRes.isStale,
+    staleAgeMs: rawRes.staleAgeMs
+  };
+}
+
+// 3. Backup 2 (Optional Key): WeatherAPI.com (free commercial tier: 1M calls/mo)
+async function fetchWeatherApiMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx) {
+  const apiKey = env?.WEATHERAPI_KEY;
+  if (!apiKey) throw new Error("WeatherAPI not configured");
+
+  const rawRes = await cachedJsonFetch(
+    `/v1/weatherapi/${gridLat},${gridLon}`,
+    BACKUP_WEATHER_TTL_SEC,
+    env,
+    ctx,
+    async () => {
+      const url = `https://api.weatherapi.com/v1/forecast.json?key=${encodeURIComponent(apiKey)}&q=${gridLat},${gridLon}&days=3&aqi=yes&alerts=yes`;
+      const data = await fetchJsonWithTimeout(url, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS);
+      if (data?.error || !Array.isArray(data?.forecast?.forecastday) || data.forecast.forecastday.length === 0) {
+        throw new Error(data?.error?.message || "Invalid WeatherAPI response");
+      }
+      return data;
+    },
+    { useKv: true, kvWriteIntervalSec: WEATHER_KV_WRITE_SEC, staleSec: WEATHER_STALE_SEC }
+  );
+
+  return {
+    data: normalizeWeatherApiForecast(rawRes.data, exactLat, exactLon),
+    raw: rawRes.data,
+    tier: rawRes.tier,
+    isStale: rawRes.isStale,
+    staleAgeMs: rawRes.staleAgeMs
+  };
+}
+
+// 4. Backup 3 (Optional Key): OpenWeatherMap (free commercial tier: 1,000 calls/day)
+async function fetchOpenWeatherMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx) {
+  const apiKey = env?.OPENWEATHER_API_KEY;
+  if (!apiKey) throw new Error("OpenWeatherMap not configured");
+  const tz = resolveTimeZone(exactLat, exactLon);
+
+  const rawRes = await cachedJsonFetch(
+    `/v1/owm/${gridLat},${gridLon}`,
+    BACKUP_WEATHER_TTL_SEC,
+    env,
+    ctx,
+    async () => {
+      const url = `https://api.openweathermap.org/data/2.5/forecast?lat=${gridLat}&lon=${gridLon}&units=metric&appid=${encodeURIComponent(apiKey)}`;
+      const data = await fetchJsonWithTimeout(url, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS);
+      if (!Array.isArray(data?.list) || data.list.length === 0) {
+        throw new Error(data?.message || "Invalid OpenWeatherMap response");
+      }
+      return data;
+    },
+    { useKv: true, kvWriteIntervalSec: WEATHER_KV_WRITE_SEC, staleSec: WEATHER_STALE_SEC }
+  );
+
+  return {
+    data: normalizeOpenWeatherForecast(rawRes.data, exactLat, exactLon, tz),
+    tier: rawRes.tier,
+    isStale: rawRes.isStale,
+    staleAgeMs: rawRes.staleAgeMs
+  };
+}
+
+// Commercial-safe AQI fetchers (EPA AirNow for US, OpenAQ v3 / WeatherAPI globally; L1-only, 0 KV writes).
+async function fetchCommercialAqi(gridLat, gridLon, exactLat, exactLon, isUs, forecastTimes, env, ctx) {
+  if (isUs && env?.AIRNOW_API_KEY) {
+    try {
+      const res = await cachedJsonFetch(
+        `/v1/aqi-airnow/${gridLat},${gridLon}`,
+        AQI_TTL_SEC,
+        env,
+        ctx,
+        async () => {
+          const url = `https://www.airnowapi.org/aq/forecast/latLong/?format=application/json&latitude=${exactLat}&longitude=${exactLon}&distance=50&API_KEY=${encodeURIComponent(env.AIRNOW_API_KEY)}`;
+          const rows = await fetchJsonWithTimeout(url, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS);
+          return Array.isArray(rows) ? rows : [];
+        },
+        { useKv: false }
+      );
+      const norm = normalizeAirNowForecast(res.data, forecastTimes);
+      if (norm) return norm;
+    } catch (err) {
+      console.error(JSON.stringify({ event: "airnow_error", gridLat, gridLon, error: err.message }));
+    }
+  }
+
+  if (env?.OPENAQ_API_KEY) {
+    try {
+      const res = await cachedJsonFetch(
+        `/v1/aqi-openaq/${gridLat},${gridLon}`,
+        AQI_TTL_SEC,
+        env,
+        ctx,
+        async () => {
+          const headers = { "User-Agent": USER_AGENT, "X-API-Key": env.OPENAQ_API_KEY };
+          const locUrl = `https://api.openaq.org/v3/locations?coordinates=${exactLat},${exactLon}&radius=25000&parameters_id=2&limit=3`;
+          const locData = await fetchJsonWithTimeout(locUrl, { headers }, FETCH_TIMEOUT_MS);
+          const loc = Array.isArray(locData?.results) ? locData.results[0] : null;
+          if (!loc?.id) return null;
+          const pm25Sensor = (loc.sensors || []).find((s) => s.parameter?.name === "pm25" || s.parameter?.id === 2);
+          const latest = await fetchJsonWithTimeout(`https://api.openaq.org/v3/locations/${loc.id}/latest`, { headers }, FETCH_TIMEOUT_MS);
+          const reading = (latest?.results || []).find((r) => !pm25Sensor || r.sensorsId === pm25Sensor.id);
+          const val = Number(reading?.value);
+          return Number.isFinite(val) && val >= 0 ? { pm25: val } : null;
+        },
+        { useKv: false, shouldCache: (v) => v !== null, negativeCacheSec: AQI_TTL_SEC }
+      );
+      if (res.data && Number.isFinite(res.data.pm25)) {
+        const aqi = pm25ToUsAqi(res.data.pm25);
+        if (aqi !== null && forecastTimes.length > 0) {
+          const todayKey = forecastTimes[0].slice(0, 10);
+          const todayTimes = forecastTimes.filter((t) => t.startsWith(todayKey));
+          return {
+            source: "openaq",
+            hourly: {
+              time: todayTimes,
+              us_aqi: todayTimes.map(() => aqi),
+              pm2_5: todayTimes.map(() => res.data.pm25)
+            }
+          };
+        }
+      }
+    } catch (err) {
+      console.error(JSON.stringify({ event: "openaq_error", gridLat, gridLon, error: err.message }));
+    }
+  }
+
+  if (env?.WEATHERAPI_KEY) {
+    try {
+      const res = await cachedJsonFetch(
+        `/v1/aqi-weatherapi/${gridLat},${gridLon}`,
+        AQI_TTL_SEC,
+        env,
+        ctx,
+        async () => {
+          const url = `https://api.weatherapi.com/v1/current.json?key=${encodeURIComponent(env.WEATHERAPI_KEY)}&q=${gridLat},${gridLon}&aqi=yes`;
+          const data = await fetchJsonWithTimeout(url, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS);
+          const pm25 = Number(data?.current?.air_quality?.pm2_5);
+          return Number.isFinite(pm25) && pm25 >= 0 ? { pm25 } : null;
+        },
+        { useKv: false, shouldCache: (v) => v !== null }
+      );
+      if (res.data && Number.isFinite(res.data.pm25)) {
+        const aqi = pm25ToUsAqi(res.data.pm25);
+        if (aqi !== null && forecastTimes.length > 0) {
+          const todayKey = forecastTimes[0].slice(0, 10);
+          const todayTimes = forecastTimes.filter((t) => t.startsWith(todayKey));
+          return {
+            source: "weatherapi",
+            hourly: {
+              time: todayTimes,
+              us_aqi: todayTimes.map(() => aqi),
+              pm2_5: todayTimes.map(() => res.data.pm25)
+            }
+          };
+        }
+      }
+    } catch (err) {
+      console.error(JSON.stringify({ event: "weatherapi_aqi_error", gridLat, gridLon, error: err.message }));
+    }
+  }
+
+  return null;
 }
 
 // Zero-upstream US Census ZCTA5 ZIP centroid lookup backed by 99 prefix buckets in WEATHER_KV + L1 cache.
@@ -395,12 +607,170 @@ const US_STATE_NAMES = {
   WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming", DC: "District of Columbia"
 };
 
+const US_STATE_BY_LOWER = Object.fromEntries(
+  Object.entries(US_STATE_NAMES).map(([abbr, full]) => [full.toLowerCase(), abbr])
+);
+
+const COUNTRY_ALIASES = {
+  uk: "GB",
+  "united kingdom": "GB",
+  britain: "GB",
+  england: "GB",
+  scotland: "GB",
+  wales: "GB",
+  usa: "US",
+  "united states": "US",
+  canada: "CA",
+  australia: "AU",
+  germany: "DE",
+  france: "FR",
+  spain: "ES",
+  italy: "IT",
+  japan: "JP",
+  norway: "NO",
+  sweden: "SE",
+  mexico: "MX",
+  brazil: "BR",
+  india: "IN",
+  china: "CN"
+};
+
+function normalizeCitySearch(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ø/gi, "o")
+    .replace(/ł/gi, "l")
+    .replace(/đ/gi, "d")
+    .replace(/ß/g, "ss")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+async function loadCityBucket(prefix, env, ctx) {
+  if (!env?.WEATHER_KV || !prefix) return null;
+  const cache = getDefaultCache();
+  const cacheReq = cache ? new Request(`https://cache.sunblock.app/v1/city-bucket/${prefix}`) : null;
+  if (cache && cacheReq) {
+    const hit = await cache.match(cacheReq);
+    if (hit) return await hit.json();
+  }
+  try {
+    const bucket = await env.WEATHER_KV.get(`city:${prefix}`, { type: "json", cacheTtl: 86400 });
+    if (bucket && cache && cacheReq) {
+      safeWaitUntil(ctx, cache.put(cacheReq, new Response(JSON.stringify(bucket), {
+        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${GEO_TTL_SEC}` }
+      })));
+    }
+    return bucket;
+  } catch (err) {
+    console.error(JSON.stringify({ event: "city_kv_error", prefix, error: err.message }));
+    return null;
+  }
+}
+
+// Zero-upstream global city search across 70,267 GeoNames cities5000 (CC BY 4.0) in WEATHER_KV.
+async function searchGeoNamesKv(query, env, ctx, limit = 6) {
+  if (!env?.WEATHER_KV) return [];
+  const parts = String(query || "").split(",").map((p) => p.trim()).filter(Boolean);
+  let cityQuery = normalizeCitySearch(parts[0] || query);
+  const qualRaw = normalizeCitySearch(parts.slice(1).join(" "));
+  if (cityQuery.length < 2) return [];
+
+  // Parse optional state/country qualifier ("Portland, ME", "Portland, Oregon", "London, UK")
+  let qualUsState = "";
+  let qualCountry = "";
+  if (qualRaw) {
+    const upper = qualRaw.toUpperCase();
+    if (US_STATE_NAMES[upper]) qualUsState = upper;
+    else if (US_STATE_BY_LOWER[qualRaw]) qualUsState = US_STATE_BY_LOWER[qualRaw];
+    if (COUNTRY_ALIASES[qualRaw]) qualCountry = COUNTRY_ALIASES[qualRaw];
+    else if (upper.length === 2 && !qualUsState) qualCountry = upper;
+  } else {
+    // Also detect trailing 2-letter US state without comma ("Portland ME", "Beverly MA")
+    const spaceMatch = cityQuery.match(/^(.+)\s+([a-z]{2})$/);
+    if (spaceMatch && US_STATE_NAMES[spaceMatch[2].toUpperCase()]) {
+      cityQuery = spaceMatch[1].trim();
+      qualUsState = spaceMatch[2].toUpperCase();
+    }
+  }
+
+  const queryVariants = [cityQuery];
+  if (cityQuery.startsWith("st ")) queryVariants.push(`saint ${cityQuery.slice(3)}`);
+  else if (cityQuery.startsWith("saint ")) queryVariants.push(`st ${cityQuery.slice(6)}`);
+
+  const seenPrefixes = new Set();
+  const scored = [];
+  const seenKeys = new Set();
+
+  for (const variant of queryVariants) {
+    const compact = variant.replace(/\s+/g, "");
+    const prefix = compact.length >= 2 && /^[a-z0-9]{2}/.test(compact) ? compact.slice(0, 2) : "_";
+    if (seenPrefixes.has(prefix)) continue;
+    seenPrefixes.add(prefix);
+
+    const bucket = await loadCityBucket(prefix, env, ctx);
+    if (!Array.isArray(bucket)) continue;
+
+    for (const tuple of bucket) {
+      if (!Array.isArray(tuple) || tuple.length < 6) continue;
+      const [displayName, region, country, lat, lon, pop, altSearch] = tuple;
+      const normName = normalizeCitySearch(displayName);
+      const normAlt = altSearch ? normalizeCitySearch(altSearch) : "";
+      const normRegion = normalizeCitySearch(region);
+
+      let matchTier = 0;
+      if (normName === variant || (normAlt && normAlt === variant)) matchTier = 3;
+      else if (normName.startsWith(variant) || (normAlt && normAlt.startsWith(variant))) matchTier = 2;
+      else if (variant.length >= 3 && (normName.includes(variant) || (normAlt && normAlt.includes(variant)))) matchTier = 1;
+      if (matchTier === 0) continue;
+
+      if (qualUsState) {
+        if (country !== "US" || region.toUpperCase() !== qualUsState) continue;
+      } else if (qualCountry) {
+        const countryMatch = country === qualCountry || normRegion === qualRaw || normRegion.startsWith(qualRaw);
+        if (!countryMatch) continue;
+      } else if (qualRaw) {
+        const cName = normalizeCitySearch(countryNameFor(country));
+        if (!normRegion.includes(qualRaw) && !cName.includes(qualRaw) && country.toLowerCase() !== qualRaw) continue;
+      }
+
+      const dedupeKey = `${displayName.toLowerCase()}|${region.toLowerCase()}|${country}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+
+      const shortName = country === "US" && region
+        ? `${displayName}, ${region}`
+        : (region && region.toLowerCase() !== displayName.toLowerCase() ? `${displayName}, ${region}` : `${displayName}, ${country}`);
+      const fullRegion = country === "US" ? (US_STATE_NAMES[region] || region) : region;
+      const subParts = [fullRegion, countryNameFor(country)].filter((p) => p && p.toLowerCase() !== displayName.toLowerCase());
+
+      scored.push({
+        score: matchTier * 1e9 + (Number(pop) || 0),
+        item: {
+          name: shortName,
+          subtitle: subParts.join(", "),
+          lat: Number(lat),
+          lon: Number(lon),
+          country
+        }
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((s) => s.item);
+}
+
 async function sha256HexShort(text) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return Array.from(new Uint8Array(digest).slice(0, 12), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// Geocode city or US ZIP — L1 only for arbitrary text (0 KV writes, hashed keys, negative-cached).
+// Commercial-safe global geocoder:
+// 1) US Census ZCTA5 KV (33,791 ZIPs) + GeoNames cities5000 KV (70,267 global cities)
+// 2) Optional commercial backups: GeoNames API (GEONAMES_USERNAME), WeatherAPI (WEATHERAPI_KEY), OpenWeatherMap (OPENWEATHER_API_KEY)
 async function geocodeAddress(input, env, ctx, limit = 1) {
   const query = sanitizeSingleLine(input, 80);
   if (!query) return null;
@@ -410,10 +780,18 @@ async function geocodeAddress(input, env, ctx, limit = 1) {
     if (kvCoords) return kvCoords;
   }
 
+  // Fast-path global cities directly from WEATHER_KV (0 upstream calls, < 10 ms)
+  if (!/^\d{5}$/.test(query)) {
+    const kvMatches = await searchGeoNamesKv(query, env, ctx, Math.max(limit, 6));
+    if (kvMatches.length > 0) {
+      return limit === 1 ? { lat: kvMatches[0].lat, lon: kvMatches[0].lon } : kvMatches.slice(0, limit);
+    }
+  }
+
   const normKey = query.toLowerCase().replace(/\s+/g, " ");
   const keyHash = await sha256HexShort(`${normKey}|${limit}`);
   const res = await cachedJsonFetch(
-    `/v1/geo/${keyHash}`,
+    `/v2/geo/${keyHash}`,
     GEO_TTL_SEC,
     env,
     ctx,
@@ -433,60 +811,83 @@ async function geocodeAddress(input, env, ctx, limit = 1) {
             if (list.length > 0) return limit === 1 ? { lat: list[0].lat, lon: list[0].lon } : list;
           }
         } catch {
-          if (kvCoords) {
-            return limit === 1 ? kvCoords : [{ name: `ZIP ${query}`, subtitle: "United States", lat: kvCoords.lat, lon: kvCoords.lon, country: "US" }];
-          }
+          // Fall through to KV ZIP centroid
         }
         if (kvCoords) {
           return limit === 1 ? kvCoords : [{ name: `ZIP ${query}`, subtitle: "United States", lat: kvCoords.lat, lon: kvCoords.lon, country: "US" }];
         }
       }
 
-      // Normalize "Portland, ME" -> query "Portland" + state filter "Maine" (Open-Meteo rejects 2-letter abbr)
-      let searchName = query;
-      let stateFilter = "";
-      const stateMatch = query.match(/^(.+?),\s*([A-Za-z]{2})$/);
-      if (stateMatch) {
-        const abbr = stateMatch[2].toUpperCase();
-        if (US_STATE_NAMES[abbr]) {
-          searchName = stateMatch[1].trim();
-          stateFilter = US_STATE_NAMES[abbr].toLowerCase();
-        }
-      }
-
-      const fetchCount = stateFilter ? 10 : Math.max(limit, 6);
-      const omUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(searchName)}&count=${fetchCount}&language=en&format=json`;
-      const omData = await fetchJsonWithTimeout(omUrl, {}, FETCH_TIMEOUT_MS, GEO_TTL_SEC);
-      let items = Array.isArray(omData.results) ? omData.results : [];
-      if (stateFilter && items.length > 0) {
-        const filtered = items.filter((r) => String(r.country_code || "").toUpperCase() === "US" &&
-          String(r.admin1 || "").toLowerCase() === stateFilter);
-        if (filtered.length > 0) items = filtered;
-      }
-
-      if (items.length > 0) {
-        if (limit === 1) {
-          const lat = Number(items[0].latitude);
-          const lon = Number(items[0].longitude);
-          if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
-        } else {
-          return items.slice(0, limit).map((item) => {
-            const country = (item.country_code || "US").toUpperCase();
-            const abbr = country === "US"
-              ? Object.entries(US_STATE_NAMES).find(([, full]) => full.toLowerCase() === String(item.admin1 || "").toLowerCase())?.[0] || ""
-              : "";
-            const shortName = abbr
-              ? `${item.name}, ${abbr}`
-              : (item.admin1 && item.admin1 !== item.name ? `${item.name}, ${item.admin1}` : `${item.name}, ${country}`);
-            const subParts = [item.admin2, item.admin1, item.country].filter((p) => p && p !== item.name);
+      // Optional Backup 1: GeoNames Web API (CC BY 4.0, free commercial tier)
+      if (env?.GEONAMES_USERNAME) {
+        try {
+          const gnUrl = `https://secure.geonames.org/searchJSON?q=${encodeURIComponent(query)}&maxRows=${Math.max(limit, 6)}&featureClass=P&username=${encodeURIComponent(env.GEONAMES_USERNAME)}`;
+          const gnData = await fetchJsonWithTimeout(gnUrl, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS, GEO_TTL_SEC);
+          const list = (gnData?.geonames || []).map((g) => {
+            const country = String(g.countryCode || "").toUpperCase();
+            const region = country === "US" ? (g.adminCode1 || "") : (g.adminName1 || "");
+            const shortName = region && region !== g.name ? `${g.name}, ${region}` : `${g.name}, ${country}`;
+            const subParts = [g.adminName1, g.countryName || countryNameFor(country)].filter((p) => p && p !== g.name);
             return {
               name: shortName,
               subtitle: subParts.join(", "),
-              lat: Number(item.latitude),
-              lon: Number(item.longitude),
+              lat: Number.parseFloat(g.lat),
+              lon: Number.parseFloat(g.lng),
               country
             };
           }).filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+          if (list.length > 0) return limit === 1 ? { lat: list[0].lat, lon: list[0].lon } : list.slice(0, limit);
+        } catch (err) {
+          console.error(JSON.stringify({ event: "geonames_api_error", error: err.message }));
+        }
+      }
+
+      // Optional Backup 2: WeatherAPI Search (free commercial tier)
+      if (env?.WEATHERAPI_KEY) {
+        try {
+          const waUrl = `https://api.weatherapi.com/v1/search.json?key=${encodeURIComponent(env.WEATHERAPI_KEY)}&q=${encodeURIComponent(query)}`;
+          const waData = await fetchJsonWithTimeout(waUrl, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS, GEO_TTL_SEC);
+          const list = (Array.isArray(waData) ? waData : []).map((item) => {
+            const isUs = /united states/i.test(String(item.country || ""));
+            const country = isUs ? "US" : "";
+            const stateAbbr = isUs ? (US_STATE_BY_LOWER[String(item.region || "").toLowerCase()] || item.region || "") : (item.region || "");
+            const shortName = stateAbbr && stateAbbr !== item.name ? `${item.name}, ${stateAbbr}` : `${item.name}, ${item.country || ""}`;
+            const subParts = [item.region, item.country].filter((p) => p && p !== item.name);
+            return {
+              name: shortName.replace(/,\s*$/, ""),
+              subtitle: subParts.join(", "),
+              lat: Number(item.lat),
+              lon: Number(item.lon),
+              country
+            };
+          }).filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+          if (list.length > 0) return limit === 1 ? { lat: list[0].lat, lon: list[0].lon } : list.slice(0, limit);
+        } catch (err) {
+          console.error(JSON.stringify({ event: "weatherapi_geo_error", error: err.message }));
+        }
+      }
+
+      // Optional Backup 3: OpenWeatherMap Direct Geocoding (free commercial tier)
+      if (env?.OPENWEATHER_API_KEY) {
+        try {
+          const owmUrl = `https://api.openweathermap.org/geo/1.0/direct?q=${encodeURIComponent(query)}&limit=${Math.max(limit, 6)}&appid=${encodeURIComponent(env.OPENWEATHER_API_KEY)}`;
+          const owmData = await fetchJsonWithTimeout(owmUrl, { headers: { "User-Agent": USER_AGENT } }, FETCH_TIMEOUT_MS, GEO_TTL_SEC);
+          const list = (Array.isArray(owmData) ? owmData : []).map((item) => {
+            const country = String(item.country || "").toUpperCase();
+            const stateAbbr = country === "US" ? (US_STATE_BY_LOWER[String(item.state || "").toLowerCase()] || item.state || "") : (item.state || "");
+            const shortName = stateAbbr && stateAbbr !== item.name ? `${item.name}, ${stateAbbr}` : `${item.name}, ${country}`;
+            const subParts = [item.state, countryNameFor(country)].filter((p) => p && p !== item.name);
+            return {
+              name: shortName,
+              subtitle: subParts.join(", "),
+              lat: Number(item.lat),
+              lon: Number(item.lon),
+              country
+            };
+          }).filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+          if (list.length > 0) return limit === 1 ? { lat: list[0].lat, lon: list[0].lon } : list.slice(0, limit);
+        } catch (err) {
+          console.error(JSON.stringify({ event: "owm_geo_error", error: err.message }));
         }
       }
 
@@ -556,60 +957,46 @@ async function fetchUnifiedNoaaPredictions(station, env, ctx) {
   );
 }
 
+// Commercial-safe weather provider waterfall with automatic fallback across providers.
+async function fetchWeatherWithWaterfall(gridLat, gridLon, exactLat, exactLon, isUs, env, ctx) {
+  const attempts = [];
+  if (isUs) {
+    attempts.push(["noaa-nws", () => fetchNwsMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx)]);
+  }
+  attempts.push(["met-no", () => fetchMetNoMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx)]);
+  if (env?.WEATHERAPI_KEY) {
+    attempts.push(["weatherapi", () => fetchWeatherApiMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx)]);
+  }
+  if (env?.OPENWEATHER_API_KEY) {
+    attempts.push(["openweathermap", () => fetchOpenWeatherMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx)]);
+  }
+
+  let lastErr;
+  for (let i = 0; i < attempts.length; i++) {
+    const [providerName, fn] = attempts[i];
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      console.error(JSON.stringify({
+        event: "weather_provider_fallback",
+        failedProvider: providerName,
+        nextProvider: attempts[i + 1]?.[0] || "none",
+        gridLat,
+        gridLon,
+        error: err instanceof Error ? err.message : String(err)
+      }));
+    }
+  }
+  throw lastErr || new Error("All weather providers failed");
+}
+
 async function fetchWeatherBundle(gridLat, gridLon, exactLat, exactLon, opts, env, ctx) {
   const { includeAqi, includeAlerts, verbose } = opts;
   const isUs = isUsCoordinates(exactLat, exactLon);
-  const preferNws = isUs && String(env?.US_WEATHER_PROVIDER || "").toLowerCase() === "nws";
   const shouldFetchNwsAlerts = includeAlerts && !verbose && isUs;
 
-  const fetchOpenMeteo = () => cachedJsonFetch(
-    `/v2/om-weather/${gridLat},${gridLon}`,
-    WEATHER_TTL_SEC,
-    env,
-    ctx,
-    async () => {
-      const data = await fetchJsonWithTimeout(openMeteoWeatherUrl(gridLat, gridLon, env), {}, FETCH_TIMEOUT_MS);
-      if (data.error || !data.hourly || !Array.isArray(data.hourly.time) || data.hourly.time.length === 0) {
-        throw new Error(data.reason || "Unexpected weather API response");
-      }
-      return data;
-    },
-    { useKv: true, kvWriteIntervalSec: WEATHER_KV_WRITE_SEC, staleSec: WEATHER_STALE_SEC }
-  );
-
-  const weatherPromise = preferNws
-    ? fetchNwsMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx).catch((err) => {
-        console.error(JSON.stringify({ event: "nws_primary_fallback_om", gridLat, gridLon, error: err.message }));
-        return fetchOpenMeteo();
-      })
-    : fetchOpenMeteo().catch(async (err) => {
-        if (isUs && !verbose) {
-          console.error(JSON.stringify({ event: "open_meteo_fallback_to_nws", gridLat, gridLon, error: err.message }));
-          return await fetchNwsMetricForecast(gridLat, gridLon, exactLat, exactLon, env, ctx);
-        }
-        throw err;
-      });
-
-  // AQI & NWS alerts stay L1-only (0 KV writes; eliminates ~14M KV writes/mo at scale).
-  const aqiPromise = includeAqi
-    ? cachedJsonFetch(
-        `/v1/om-aqi/${gridLat},${gridLon}`,
-        AQI_TTL_SEC,
-        env,
-        ctx,
-        async () => {
-          const data = await fetchJsonWithTimeout(openMeteoAqiUrl(gridLat, gridLon, env), {}, FETCH_TIMEOUT_MS, AQI_TTL_SEC);
-          if (data.error || !data.hourly || !Array.isArray(data.hourly.time)) {
-            throw new Error(data.reason || "Invalid AQI response");
-          }
-          return data;
-        },
-        { useKv: false }
-      ).then((r) => r.data).catch((err) => {
-        console.error(JSON.stringify({ event: "aqi_error", gridLat, gridLon, error: err.message }));
-        return null;
-      })
-    : Promise.resolve(null);
+  const weatherPromise = fetchWeatherWithWaterfall(gridLat, gridLon, exactLat, exactLon, isUs, env, ctx);
 
   const nwsAlertsPromise = shouldFetchNwsAlerts
     ? cachedJsonFetch(
@@ -627,13 +1014,31 @@ async function fetchWeatherBundle(gridLat, gridLon, exactLat, exactLon, opts, en
       ).then((r) => r.data).catch(() => null)
     : Promise.resolve(null);
 
-  const [weatherRes, aqiData, alertsData] = await Promise.all([weatherPromise, aqiPromise, nwsAlertsPromise]);
+  const [weatherRes, alertsData] = await Promise.all([weatherPromise, nwsAlertsPromise]);
+
+  let aqiData = null;
+  if (includeAqi && hasAqiProvider(env)) {
+    const forecastTimes = weatherRes.data?.hourly?.time || [];
+    // If WeatherAPI already served this forecast, reuse its embedded air_quality with 0 extra calls
+    const waPm25 = Number(weatherRes.raw?.current?.air_quality?.pm2_5);
+    if (Number.isFinite(waPm25) && waPm25 >= 0 && forecastTimes.length > 0) {
+      const aqi = pm25ToUsAqi(waPm25);
+      if (aqi !== null) {
+        const todayKey = forecastTimes[0].slice(0, 10);
+        const todayTimes = forecastTimes.filter((t) => t.startsWith(todayKey));
+        aqiData = { source: "weatherapi", hourly: { time: todayTimes, us_aqi: todayTimes.map(() => aqi), pm2_5: todayTimes.map(() => waPm25) } };
+      }
+    } else {
+      aqiData = await fetchCommercialAqi(gridLat, gridLon, exactLat, exactLon, isUs, forecastTimes, env, ctx);
+    }
+  }
+
   return {
     metricForecast: weatherRes.data,
     tier: weatherRes.tier,
     isStale: weatherRes.isStale,
     staleAgeMs: weatherRes.staleAgeMs,
-    source: weatherRes.data?.source === "noaa-nws" ? "noaa-nws" : "open-meteo",
+    source: weatherRes.data?.source || "met-no",
     aqiData,
     alertsData
   };
@@ -663,7 +1068,7 @@ async function sendFeedResponse(request, cacheControl, contentType, disposition,
     "Cache-Control": cacheControl,
     ETag: etag,
     "X-Sunblock-Cache": meta.tier || "ORIGIN",
-    "X-Sunblock-Source": meta.source || "open-meteo",
+    "X-Sunblock-Source": meta.source || "met-no",
     "X-Sunblock-Data-Status": meta.isStale ? "stale" : "fresh",
     "Server-Timing": `sb;desc="${meta.tier || "ORIGIN"}";dur=${dur}`,
     ...(disposition ? { "Content-Disposition": disposition } : {})
@@ -884,7 +1289,6 @@ async function handleTide(request, url, env, ctx, startMs) {
   );
 }
 
-// Edge-cached browser APIs (same-origin, zero third-party IP leaks, shared L1+KV cache).
 function handleGeo(request) {
   const cf = request.cf || {};
   const lat = Number.parseFloat(cf.latitude);
@@ -969,6 +1373,7 @@ async function handlePreviewApi(request, url, env, ctx, startMs) {
     const payload = JSON.stringify({
       forecast: bundle.metricForecast,
       aqi: bundle.aqiData,
+      aqiAvailable: hasAqiProvider(env),
       alerts: bundle.alertsData,
       source: bundle.source,
       stale: bundle.isStale
@@ -1030,23 +1435,42 @@ async function handleGeocodeApi(request, url, env, ctx) {
 }
 
 async function handleHealth(env) {
-  let kvOk = false;
+  let kvZipOk = false;
+  let kvCitiesOk = false;
   if (env?.WEATHER_KV) {
     try {
-      const sample = await env.WEATHER_KV.get("zip:01", { type: "json", cacheTtl: 86400 });
-      kvOk = Boolean(sample && sample["01915"]);
+      const [zipSample, citySample] = await Promise.all([
+        env.WEATHER_KV.get("zip:01", { type: "json", cacheTtl: 86400 }),
+        env.WEATHER_KV.get("city:lo", { type: "json", cacheTtl: 86400 })
+      ]);
+      kvZipOk = Boolean(zipSample && zipSample["01915"]);
+      kvCitiesOk = Array.isArray(citySample) && citySample.length > 0;
     } catch {
-      kvOk = false;
+      kvZipOk = false;
+      kvCitiesOk = false;
     }
   }
-  const status = kvOk ? 200 : 503;
-  return jsonResp(status, {
+  const kvOk = kvZipOk;
+  const backups = ["met-no"];
+  if (env?.WEATHERAPI_KEY) backups.push("weatherapi");
+  if (env?.OPENWEATHER_API_KEY) backups.push("openweathermap");
+  const aqiProviders = [];
+  if (env?.AIRNOW_API_KEY) aqiProviders.push("airnow");
+  if (env?.OPENAQ_API_KEY) aqiProviders.push("openaq");
+  if (env?.WEATHERAPI_KEY) aqiProviders.push("weatherapi");
+
+  return jsonResp(kvOk ? 200 : 503, {
     ok: kvOk,
     version: WORKER_VERSION,
-    kv: kvOk ? "ok" : "unavailable",
-    weatherMode: env?.US_WEATHER_PROVIDER === "nws"
-      ? "us-nws-primary"
-      : (env?.OPEN_METEO_API_KEY ? "open-meteo-commercial" : "open-meteo-free")
+    kv: kvOk ? (kvCitiesOk ? "ok" : "zip-only") : "unavailable",
+    weatherMode: "commercial-open",
+    providers: {
+      us: "noaa-nws",
+      global: "met-no",
+      backups,
+      geocoding: kvCitiesOk ? "geonames-kv+census-zcta5" : "census-zcta5",
+      aqi: aqiProviders
+    }
   }, { "Cache-Control": "no-store" });
 }
 
@@ -1126,10 +1550,7 @@ export default {
           headers.set("X-Frame-Options", "DENY");
           headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
           headers.set("Permissions-Policy", "geolocation=(self), camera=(), microphone=(), payment=(), usb=()");
-          headers.set(
-            "Content-Security-Policy",
-            "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.open-meteo.com https://air-quality-api.open-meteo.com https://geocoding-api.open-meteo.com https://api.weather.gov https://api.tidesandcurrents.noaa.gov https://api.bigdatacloud.net https://www.google-analytics.com https://*.google-analytics.com https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
-          );
+          headers.set("Content-Security-Policy", HTML_CSP);
           if (!headers.has("Cache-Control")) {
             headers.set("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
           }

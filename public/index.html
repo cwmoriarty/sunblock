@@ -255,7 +255,7 @@
             <input type="checkbox" id="optWind">
             <span>Windy</span>
           </label>
-          <label class="toggle-check" for="optAqi">
+          <label id="optAqiWrap" class="toggle-check" for="optAqi" hidden>
             <input type="checkbox" id="optAqi">
             <span>Air quality</span>
           </label>
@@ -401,6 +401,7 @@
     const shareCityBtn = document.getElementById("shareCityBtn");
     const optPrecip = document.getElementById("optPrecip");
     const optWind = document.getElementById("optWind");
+    const optAqiWrap = document.getElementById("optAqiWrap");
     const optAqi = document.getElementById("optAqi");
     const optSun = document.getElementById("optSun");
     const optNow = document.getElementById("optNow");
@@ -535,7 +536,8 @@
       }
 
       try {
-        const { model, stale } = await fetchWeatherPreview(reqOpts, previewAbort.signal);
+        const { model, stale, aqiAvailable } = await fetchWeatherPreview(reqOpts, previewAbort.signal);
+        if (optAqiWrap) optAqiWrap.hidden = !aqiAvailable && !state.includeAqi;
         currentModel = model;
         setSyncStatus(stale ? "Cached" : "Live", stale ? "stale" : "synced");
         renderAppleCalendar();
