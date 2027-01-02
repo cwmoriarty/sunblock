@@ -44,7 +44,7 @@ const NEG_CACHE_SEC = 900;           // 15 min negative cache for invalid statio
 const OUTAGE_BACKOFF_SEC = 90;       // 90s L1 backoff when serving stale KV on upstream error
 
 const CAL_CACHE_CONTROL = `public, max-age=${CAL_TTL_SEC}, stale-while-revalidate=3600, stale-if-error=${WEATHER_STALE_SEC}`;
-const USER_AGENT = "SunblockApp/0.7 (+https://sunblock.app)";
+const USER_AGENT = "SunblockApp/0.7 (+https://sunblock.app; cwm@cwmoriarty.com)";
 
 // Isolate-local single-flight deduplicator storing plain resolved JSON data (never Response streams).
 const inFlightJson = new Map();
@@ -559,7 +559,7 @@ async function fetchUnifiedNoaaPredictions(station, env, ctx) {
 async function fetchWeatherBundle(gridLat, gridLon, exactLat, exactLon, opts, env, ctx) {
   const { includeAqi, includeAlerts, verbose } = opts;
   const isUs = isUsCoordinates(exactLat, exactLon);
-  const preferNws = isUs && !verbose && String(env?.US_WEATHER_PROVIDER || "").toLowerCase() === "nws";
+  const preferNws = isUs && String(env?.US_WEATHER_PROVIDER || "").toLowerCase() === "nws";
   const shouldFetchNwsAlerts = includeAlerts && !verbose && isUs;
 
   const fetchOpenMeteo = () => cachedJsonFetch(

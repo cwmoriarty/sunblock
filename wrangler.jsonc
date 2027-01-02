@@ -26,6 +26,9 @@
       "/api/*"
     ]
   },
+  "vars": {
+    "US_WEATHER_PROVIDER": "nws"
+  },
   "kv_namespaces": [
     {
       "binding": "WEATHER_KV",

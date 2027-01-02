@@ -673,7 +673,26 @@ test("WEATHER_KV L2 cache, stale-if-error, zero-upstream US ZIP lookup, and auto
     assert.ok(!calls.some((u) => u.includes("zippopotam")), "US ZIP must resolve from WEATHER_KV without Zippopotam");
     assert.ok(calls.some((u) => u.includes("forecast/hourly")), "Must fall back to NOAA/NWS when Open-Meteo returns 429");
 
-    // 2. Stale KV entry served when BOTH Open-Meteo and NWS fail
+    // 2. US_WEATHER_PROVIDER=nws uses NWS directly with zero Open-Meteo calls + selects current hour cleanly
+    calls.length = 0;
+    kvStore.clear();
+    kvStore.set("zip:01", JSON.stringify({ "01915": [42.5704, -70.8677] }));
+    const resPrimary = await worker.fetch(
+      new Request("https://sunblock.app/cal?zip=01915&days=1"),
+      { WEATHER_KV: mockKv, US_WEATHER_PROVIDER: "nws" },
+      ctx
+    );
+    await Promise.all(pending);
+    assert.equal(resPrimary.status, 200);
+    assert.equal(resPrimary.headers.get("x-sunblock-source"), "noaa-nws");
+    assert.ok(!calls.some((u) => u.includes("open-meteo.com")), "US_WEATHER_PROVIDER=nws must not call Open-Meteo for US coords");
+
+    // Current-hour matching on cached NWS periods picks matching hour instead of stale periods[0]
+    const normNow = normalizeNwsHourlyForecast(nwsPeriods, "America/New_York", 42.57, -70.87, new Date("2026-12-29T19:15:00Z"));
+    assert.equal(normNow.current.time, "2026-12-29T14:00");
+    assert.equal(Math.round(normNow.current.temperature_2m), 10);
+
+    // 3. Stale KV entry served when BOTH Open-Meteo and NWS fail
     kvStore.clear();
     kvStore.set("c:/v2/om-weather/42.6,-70.9", JSON.stringify({ data: norm, freshUntil: Date.now() - 1000 }));
     globalThis.fetch = async () => new Response("Down", { status: 503 });

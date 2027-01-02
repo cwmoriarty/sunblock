@@ -234,20 +234,23 @@ const COMPASS_DEGREES = {
   S: 180, SSW: 202.5, SW: 225, WSW: 247.5, W: 270, WNW: 292.5, NW: 315, NNW: 337.5
 };
 
-function nwsShortForecastToWmo(text) {
+function nwsShortForecastToWmo(text, prob = 100) {
   const s = String(text || "").toLowerCase();
-  if (/thunder|t-storm|tstm/.test(s)) return 95;
-  if (/freezing rain|sleet|ice pellets|wintry mix/.test(s)) return 66;
-  if (/freezing drizzle/.test(s)) return 56;
-  if (/heavy snow|blizzard/.test(s)) return 75;
-  if (/snow shower/.test(s)) return 85;
-  if (/light snow|flurr/.test(s)) return 71;
-  if (/snow/.test(s)) return 73;
-  if (/heavy rain/.test(s)) return 65;
-  if (/shower/.test(s)) return 80;
-  if (/drizzle/.test(s)) return 51;
-  if (/light rain/.test(s)) return 61;
-  if (/rain/.test(s)) return 63;
+  const pop = Number.isFinite(prob) ? prob : 100;
+  if (pop >= 15 && /thunder|t-storm|tstm/.test(s)) return 95;
+  if (pop >= 25) {
+    if (/freezing rain|sleet|ice pellets|wintry mix/.test(s)) return 66;
+    if (/freezing drizzle/.test(s)) return 56;
+    if (/heavy snow|blizzard/.test(s)) return 75;
+    if (/snow shower/.test(s)) return 85;
+    if (/light snow|flurr/.test(s)) return 71;
+    if (/snow/.test(s)) return 73;
+    if (/heavy rain/.test(s)) return 65;
+    if (/shower/.test(s)) return 80;
+    if (/drizzle/.test(s)) return 51;
+    if (/light rain/.test(s)) return 61;
+    if (/rain/.test(s)) return 63;
+  }
   if (/fog|mist|haze|smoke/.test(s)) return 45;
   if (/overcast|cloudy/.test(s) && !/partly/.test(s)) return 3;
   if (/partly/.test(s)) return 2;
@@ -281,7 +284,7 @@ function estimateApparentTempC(tempC, windKmh, rhPct) {
 
 // Convert NOAA/NWS hourly forecast periods (public domain US data) into Open-Meteo metric format
 // with exact UTC timestamps and astronomical sunrise/sunset (no fabricated QPF amounts).
-export function normalizeNwsHourlyForecast(periods, timeZone = "America/New_York", lat = NaN, lon = NaN) {
+export function normalizeNwsHourlyForecast(periods, timeZone = "America/New_York", lat = NaN, lon = NaN, nowDate = new Date()) {
   const list = Array.isArray(periods) ? periods.filter((p) => p && typeof p.startTime === "string") : [];
   const tz = sanitizeTimeZone(timeZone, "America/New_York");
 
@@ -313,7 +316,7 @@ export function normalizeNwsHourlyForecast(periods, timeZone = "America/New_York
     const rh = Number(p.relativeHumidity?.value);
     const appC = estimateApparentTempC(tempC, windKmh, rh);
     const prob = Math.max(0, Math.min(100, Number(p.probabilityOfPrecipitation?.value ?? 0) || 0));
-    const code = nwsShortForecastToWmo(p.shortForecast);
+    const code = nwsShortForecastToWmo(p.shortForecast, prob);
     const dayFlag = p.isDaytime ? 1 : 0;
     const dirDeg = COMPASS_DEGREES[String(p.windDirection || "").trim().toUpperCase()] ?? NaN;
 
@@ -341,16 +344,24 @@ export function normalizeNwsHourlyForecast(periods, timeZone = "America/New_York
 
   const dailyTime = Array.from(dailyMap.keys());
   const solarByDay = dailyTime.map((dKey) => computeSolarTimes(lat, lon, dKey, tz));
+  const nowMs = nowDate.getTime();
+  let curIdx = 0;
+  for (let i = 0; i < utcMsArr.length; i++) {
+    if (Number.isFinite(utcMsArr[i]) && utcMsArr[i] <= nowMs && nowMs < utcMsArr[i] + 3600000) {
+      curIdx = i;
+      break;
+    }
+  }
   const current = times.length > 0
     ? {
-        time: times[0],
-        utc_ms: utcMsArr[0],
-        temperature_2m: temps[0],
-        apparent_temperature: appTemps[0],
-        is_day: isDays[0],
-        weather_code: codes[0],
-        wind_speed_10m: winds[0],
-        wind_gusts_10m: gusts[0]
+        time: times[curIdx],
+        utc_ms: utcMsArr[curIdx],
+        temperature_2m: temps[curIdx],
+        apparent_temperature: appTemps[curIdx],
+        is_day: isDays[curIdx],
+        weather_code: codes[curIdx],
+        wind_speed_10m: winds[curIdx],
+        wind_gusts_10m: gusts[curIdx]
       }
     : undefined;
 
